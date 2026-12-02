@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lunixi\Sdk\Subscription;
 
 use Lunixi\Sdk\Exception\ConfigurationException;
+use Lunixi\Sdk\Payment\RoutingPin;
 
 /**
  * Body for `POST /api/v1/subscriptions/subscriptions`.
@@ -117,6 +118,18 @@ final class CreateSubscriptionRequest
     public function withMetadata(array $metadata): self
     {
         $this->optional['metadata'] = $metadata;
+        return $this;
+    }
+
+    /**
+     * Routing pin stored on the subscription and sent with every period charge
+     * and retry. These charges run without the buyer, so there is no 3D Secure
+     * step: a STRICT target that cannot charge without 3D Secure answers 422
+     * `payment.routing.pin_not_eligible` and the charge is not retried daily.
+     */
+    public function withRouting(RoutingPin $routing): self
+    {
+        $this->optional['routing'] = $routing->toArray();
         return $this;
     }
 

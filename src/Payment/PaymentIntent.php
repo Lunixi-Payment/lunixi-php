@@ -74,6 +74,12 @@ final class PaymentIntent
         return is_string($method) && $method !== '' ? $method : null;
     }
 
+    /** The routing pin result (`routing`); null on a payment sent without a pin. */
+    public function routing(): ?RoutingPinResult
+    {
+        return RoutingPinResult::fromData($this->data);
+    }
+
     /** The open action of the payment (OTP, REDIRECT …) while it waits for the buyer. */
     public function action(): ?PaymentAction
     {

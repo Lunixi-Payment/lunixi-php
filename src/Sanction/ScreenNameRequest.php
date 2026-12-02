@@ -43,6 +43,39 @@ final class ScreenNameRequest
         return $this;
     }
 
+    /**
+     * A person's nationality, ISO 3166-1 alpha-2. Read only by the country
+     * risk lists ({@see JurisdictionListCode}), never by name matching. Sent
+     * for an organization it is refused with 400 sanction.screen_name.failed
+     * (details.issues[].code FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE); an invalid code with
+     * NATIONALITY_INVALID.
+     */
+    public function withNationality(string $country): self
+    {
+        $this->optional['nationality'] = $country;
+        return $this;
+    }
+
+    /**
+     * A person's country of residence, ISO 3166-1 alpha-2 (country risk only;
+     * invalid: 400 sanction.screen_name.failed, details.issues[].code RESIDENCE_COUNTRY_INVALID).
+     */
+    public function withResidenceCountry(string $country): self
+    {
+        $this->optional['residenceCountry'] = $country;
+        return $this;
+    }
+
+    /**
+     * An organization's country of registration, ISO 3166-1 alpha-2 (country
+     * risk only; invalid: 400 sanction.screen_name.failed, details.issues[].code REGISTRATION_COUNTRY_INVALID).
+     */
+    public function withRegistrationCountry(string $country): self
+    {
+        $this->optional['registrationCountry'] = $country;
+        return $this;
+    }
+
     public function withDateOfBirth(string $dob): self
     {
         $this->optional['dateOfBirth'] = $dob;

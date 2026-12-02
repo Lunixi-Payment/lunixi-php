@@ -525,6 +525,12 @@ final class PaymentLinkClient
                 $value = array_map(static fn ($item) => $item instanceof PaymentLinkItem ? $item->toArray() : $item, array_values($value));
             } elseif ($key === 'customFields' && is_array($value)) {
                 $value = array_map(static fn ($field) => $field instanceof PaymentLinkCustomField ? $field->toArray() : $field, array_values($value));
+            } elseif ($key === 'checkout' && is_array($value)) {
+                // The link's routing pin is `checkout.routing` (a RoutingPin or its array).
+                if (($value['routing'] ?? null) instanceof RoutingPin) {
+                    $value['routing'] = $value['routing']->toArray();
+                }
+                RoutingPin::assertBodyField($value, 'checkout.routing');
             }
             $body[$key] = $value;
         }

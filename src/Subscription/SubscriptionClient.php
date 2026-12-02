@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Lunixi\Sdk\Subscription;
 
 use Lunixi\Sdk\ApiClient;
+use Lunixi\Sdk\Exception\ConfigurationException;
+use Lunixi\Sdk\Payment\RoutingPin;
 
 /**
  * Server-side subscription operations against the gateway subscription REST
@@ -106,6 +108,27 @@ final class SubscriptionClient
             $request->toArray(),
             ['idempotencyKey' => $request->idempotencyKey()]
         );
+
+        return new Subscription(Helpers::dataOf($response));
+    }
+
+    /**
+     * Changes the routing pin of the subscription's charges
+     * (`POST …/subscriptions/{id}/routing`). Null removes the pin (normal
+     * routing); `$reason` (≤ 500 characters) goes to the audit trail. The
+     * block mark is cleared and an open invoice held by the old pin is
+     * charged again in the next retry round.
+     */
+    public function updateRouting(string $subscriptionId, ?RoutingPin $routing, ?string $reason = null): Subscription
+    {
+        $body = ['routing' => $routing === null ? null : $routing->toArray()];
+        if ($reason !== null && $reason !== '') {
+            if (preg_match_all('/./su', $reason) > 500) {
+                throw new ConfigurationException('reason must be at most 500 characters.');
+            }
+            $body['reason'] = $reason;
+        }
+        $response = $this->api->request('POST', self::BASE . '/' . rawurlencode($subscriptionId) . '/routing', $body);
 
         return new Subscription(Helpers::dataOf($response));
     }

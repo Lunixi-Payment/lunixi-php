@@ -11,9 +11,13 @@ use Lunixi\Sdk\Auth\TokenManager;
 use Lunixi\Sdk\Configuration;
 use Lunixi\Sdk\Exception\ApiException;
 use Lunixi\Sdk\Exception\ConfigurationException;
+use Lunixi\Sdk\Http\HttpResponse;
+use Lunixi\Sdk\Sanction\BatchReportFormat;
+use Lunixi\Sdk\Sanction\BatchStatus;
 use Lunixi\Sdk\Sanction\CoverageStatus;
 use Lunixi\Sdk\Sanction\RiskDomain;
 use Lunixi\Sdk\Sanction\SanctionClient;
+use Lunixi\Sdk\Sanction\SanctionEvents;
 use Lunixi\Sdk\Sanction\SanctionRoutes;
 use Lunixi\Sdk\Sanction\ScreenMode;
 use Lunixi\Sdk\Sanction\ScreenNameRequest;
@@ -45,7 +49,8 @@ final class SanctionClientTest extends TestCase
         $store->set($config->tokenCacheKey(), 'bearer_x', 3600);
         $tokens = new TokenManager($config, $signer, $http, $store);
 
-        return [new SanctionClient(new ApiClient($config, $signer, $tokens, $http)), $http];
+        // One transport for the gateway and the storage PUTs, so the calls stay in order.
+        return [new SanctionClient(new ApiClient($config, $signer, $tokens, $http), $http), $http];
     }
 
     /**
@@ -353,6 +358,305 @@ final class SanctionClientTest extends TestCase
         $this->assertFalse(method_exists(SanctionClient::class, 'syncProcurementBans'));
     }
 
+    // ── Bulk screening ──────────────────────────────────────────────────────
+    // Contract source: apps/api-gateway/src/sanction/batch/sanction-batch.controller.ts and
+    // sanction-batch-gateway.service.ts. Rows and names are synthetic.
+
+    private const BATCH_ID = '5b0f3a1c-2d4e-4f60-8a7b-9c0d1e2f3a4b';
+    private const ACTOR = 'analyst.01@example.com';
+    private const STORAGE = 'https://storage.example.com/batch-input';
+
+    /**
+     * @param array<string,mixed> $overrides
+     * @return array<string,mixed>
+     */
+    private static function batch(array $overrides = []): array
+    {
+        return array_merge(['batchId' => self::BATCH_ID, 'name' => 'Q4 customers', 'status' => BatchStatus::DRAFT, 'counts' => ['rowCount' => 0]], $overrides);
+    }
+
+    public function testCreateBatchSendsTheActorAndAnIdempotencyKey(): void
+    {
+        [$sanction, $http] = $this->make();
+        $http->pushJson(201, self::envelope(['batch' => self::batch()], ['code' => 'sanction.batch.created']));
+        $http->pushJson(201, self::envelope(['batch' => self::batch()], ['code' => 'sanction.batch.created']));
+
+        $created = $sanction->createBatch([
+            'name' => 'Q4 customers',
+            'retentionDays' => 30,
+            'defaultSubjectType' => SubjectType::PERSON,
+            'listScope' => ['listIds' => ['list-a'], 'excludeListIds' => ['list-c']],
+            'headlineGroups' => [['id' => 'core', 'labelTr' => 'Temel', 'labelEn' => 'Core', 'listIds' => ['list-a']]],
+        ], self::ACTOR, 'batch-create-0001');
+
+        $this->assertSame(self::BATCH_ID, $created['batch']['batchId']);
+        $call = $http->lastCall();
+        $this->assertSame('POST', $call['method']);
+        $this->assertSame('https://gw.example.com/api/v1/sanction/batches', $call['url']);
+        $this->assertSame(self::ACTOR, $call['headers']['X-Actor-Id']);
+        $this->assertSame('batch-create-0001', $call['headers']['Idempotency-Key']);
+        $this->assertArrayNotHasKey('X-Signature', $call['headers'], 'sanction is bearer-only');
+        $this->assertSame(['listIds' => ['list-a'], 'excludeListIds' => ['list-c']], json_decode((string) $call['body'], true)['listScope']);
+
+        $sanction->createBatch(['name' => 'Q4 customers'], self::ACTOR);
+        $this->assertMatchesRegularExpression('/^sanction-batch-[0-9a-f]{32}$/', $http->lastCall()['headers']['Idempotency-Key']);
+    }
+
+    public function testBatchWritesAreCheckedBeforeSending(): void
+    {
+        [$sanction, $http] = $this->make();
+        $row = ['name' => 'Deniz Örnekoğlu'];
+        foreach ([
+            static fn () => $sanction->createBatch(['name' => 'x'], ''),
+            static fn () => $sanction->createBatch(['name' => 'x'], 'team:ops'),
+            static fn () => $sanction->createBatch(['name' => 'x'], self::ACTOR, 'short'),
+            static fn () => $sanction->createBatch(['name' => 'x', 'listScope' => [['listIds' => ['a']]]], self::ACTOR),
+            static fn () => $sanction->createBatch(['name' => 'x', 'listScope' => ['lists' => ['a']]], self::ACTOR),
+            static fn () => $sanction->createBatch(['name' => 'x', 'headlineGroups' => [['id' => 'core']]], self::ACTOR),
+            static fn () => $sanction->createBatch(['name' => 'x', 'defaultSubjectType' => 'vessel'], self::ACTOR),
+            static fn () => $sanction->createBatch(['name' => 'x', 'merchantId' => 'm_1'], self::ACTOR),
+            static fn () => $sanction->appendBatchRows(self::BATCH_ID, 0, [$row], ''),
+            static fn () => $sanction->appendBatchRows(self::BATCH_ID, 0, [['name' => 'A', 'identifiers' => [['type' => 'tckn']]]], self::ACTOR),
+            static fn () => $sanction->appendBatchRows(self::BATCH_ID, 0, [['name' => 'A', 'subjectType' => 'ship']], self::ACTOR),
+            static fn () => $sanction->appendBatchRows(self::BATCH_ID, 0, [['fullName' => 'A']], self::ACTOR),
+            static fn () => $sanction->createBatchUploadSession(self::BATCH_ID, 'a.csv', 'text/csv', 1, str_repeat('a', 64), ''),
+            static fn () => $sanction->completeBatchUpload(self::BATCH_ID, 'u', [['partNo' => 1, 'etag' => 'e']], ''),
+            static fn () => $sanction->setBatchColumnMapping(self::BATCH_ID, ['Ad' => 'name'], ''),
+            static fn () => $sanction->submitBatch(self::BATCH_ID, '0', ''),
+            static fn () => $sanction->submitBatch(self::BATCH_ID, '15.00', self::ACTOR),
+            static fn () => $sanction->cancelBatch(self::BATCH_ID, ''),
+            static fn () => $sanction->eraseBatch(self::BATCH_ID, ''),
+            static fn () => $sanction->getBatchResultRow(self::BATCH_ID, 0),
+            static fn () => $sanction->getBatchReportUrl(self::BATCH_ID, 'docx'),
+            static fn () => $sanction->getBatchReportUrl(self::BATCH_ID, 'pdf', 'de'),
+            static fn () => $sanction->listBatchResults(self::BATCH_ID, ['severity' => 'high']),
+            static fn () => $sanction->getBatch(' '),
+        ] as $index => $call) {
+            try {
+                $call();
+                $this->fail("case {$index} must be refused before sending");
+            } catch (ConfigurationException $e) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->assertSame(0, $http->callCount(), 'nothing reached the gateway');
+
+        $actorRoutes = array_keys(array_filter(SanctionRoutes::ROUTES, static fn (array $route): bool => !empty($route['actorId'])));
+        sort($actorRoutes);
+        $this->assertSame(['appendBatchRows', 'cancelBatch', 'completeBatchUpload', 'createBatch', 'createBatchUploadSession', 'eraseBatch', 'setBatchColumnMapping', 'submitBatch'], $actorRoutes);
+    }
+
+    public function testRowsMappingEstimateAndSubmit(): void
+    {
+        [$sanction, $http] = $this->make();
+        $http->pushJson(200, self::envelope(['accepted' => 2, 'rowCount' => 2], ['code' => 'sanction.batch.rows.accepted']));
+        $http->pushJson(200, self::envelope(['batch' => self::batch(['status' => BatchStatus::VALIDATING])], ['code' => 'sanction.batch.mapping.saved']));
+        $http->pushJson(200, self::envelope(['estimateRows' => 2, 'estimateAmountMinor' => '1500', 'unitFeeMinor' => '750', 'currency' => 'TRY', 'pricingSource' => 'PLAN_UNIT_FEE'], ['code' => 'sanction.batch.estimate.computed']));
+        $http->pushJson(200, self::envelope(['batch' => self::batch(['status' => BatchStatus::QUEUED])], ['code' => 'sanction.batch.submitted']));
+
+        $rows = [
+            ['name' => 'Deniz Örnekoğlu', 'subjectType' => 'person', 'dateOfBirth' => '1985-02-03', 'identifiers' => [['type' => 'passport', 'value' => 'P0000001']], 'customerReference' => 'cust-0001'],
+            ['name' => 'Örnek Lojistik A.Ş.', 'subjectType' => 'organization'],
+        ];
+        $this->assertSame(['accepted' => 2, 'rowCount' => 2], $sanction->appendBatchRows(self::BATCH_ID, 0, $rows, self::ACTOR));
+        $call = $http->lastCall();
+        $this->assertStringEndsWith('/api/v1/sanction/batches/' . self::BATCH_ID . '/rows', $call['url']);
+        $this->assertSame(['chunkNo' => 0, 'rows' => $rows], json_decode((string) $call['body'], true));
+        $this->assertSame(self::ACTOR, $call['headers']['X-Actor-Id']);
+        $this->assertArrayNotHasKey('Idempotency-Key', $call['headers']);
+
+        $sanction->setBatchColumnMapping(self::BATCH_ID, ['Ad Soyad' => 'name', 'Vergi No' => 'identifier:lei'], self::ACTOR, SubjectType::PERSON);
+        $this->assertSame(['mapping' => ['Ad Soyad' => 'name', 'Vergi No' => 'identifier:lei'], 'defaultSubjectType' => 'person'], json_decode((string) $http->lastCall()['body'], true));
+
+        $estimate = $sanction->getBatchEstimate(self::BATCH_ID);
+        $this->assertSame('GET', $http->lastCall()['method']);
+        $this->assertArrayNotHasKey('X-Actor-Id', $http->lastCall()['headers']);
+        $this->assertSame(BatchStatus::QUEUED, $sanction->submitBatch(self::BATCH_ID, $estimate['estimateAmountMinor'], self::ACTOR)['batch']['status']);
+        $this->assertSame(['confirmEstimate' => true, 'estimateAmountMinor' => '1500'], json_decode((string) $http->lastCall()['body'], true));
+    }
+
+    public function testColumnMappingIsAlwaysAJsonObject(): void
+    {
+        [$sanction, $http] = $this->make();
+        $http->pushJson(200, self::envelope(['batch' => self::batch(['status' => BatchStatus::VALIDATING])]));
+
+        // Numeric column headers become integer keys 0..n in PHP; the body must still be an object.
+        $sanction->setBatchColumnMapping(self::BATCH_ID, ['0' => 'name', '1' => 'country'], self::ACTOR);
+
+        $raw = (string) $http->lastCall()['body'];
+        $this->assertStringContainsString('"mapping":{"0":"name","1":"country"}', $raw);
+        $this->assertSame(['0' => 'name', '1' => 'country'], json_decode($raw, true)['mapping']);
+
+        foreach ([[], ['Ad' => ''], ['Ad' => 3]] as $index => $mapping) {
+            try {
+                $sanction->setBatchColumnMapping(self::BATCH_ID, $mapping, self::ACTOR);
+                $this->fail("mapping case {$index} must be refused before sending");
+            } catch (ConfigurationException $e) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->assertSame(1, $http->callCount());
+    }
+
+    public function testABusyGatewayCarriesRetryAfter(): void
+    {
+        [$sanction, $http] = $this->make();
+        $http->pushJson(503, ['status' => 'failure', 'code' => 'sanction.batch.capacity_busy', 'message' => 'Bulk screening is busy; retry shortly.', 'statusCode' => 503], ['retry-after' => '5']);
+        try {
+            $sanction->appendBatchRows(self::BATCH_ID, 0, [['name' => 'Deniz Örnekoğlu']], self::ACTOR);
+            $this->fail('a busy gateway must throw');
+        } catch (ApiException $e) {
+            $this->assertSame(503, $e->getStatusCode());
+            $this->assertSame('sanction.batch.capacity_busy', $e->getErrorCode());
+            $this->assertSame(5, $e->getRetryAfter());
+        }
+    }
+
+    public function testBatchListsReportsAndErasure(): void
+    {
+        [$sanction, $http] = $this->make();
+        $http->pushJson(200, self::envelope(['items' => [self::batch(['batchId' => 'b1'])], 'nextCursor' => 'c2', 'pageInfo' => ['hasMore' => true, 'nextCursor' => 'c2']]));
+        $http->pushJson(200, self::envelope(['items' => [self::batch(['batchId' => 'b2'])], 'nextCursor' => null, 'pageInfo' => ['hasMore' => false, 'nextCursor' => null]]));
+        $ids = [];
+        foreach ($sanction->iterateBatches(['limit' => 1, 'status' => [BatchStatus::QUEUED, BatchStatus::RUNNING]]) as $batch) {
+            $ids[] = $batch['batchId'];
+        }
+        $this->assertSame(['b1', 'b2'], $ids);
+        $this->assertStringEndsWith('/api/v1/sanction/batches?limit=1&cursor=c2&status=QUEUED%2CRUNNING', $http->lastCall()['url']);
+
+        $http->pushJson(200, self::envelope(['items' => [['rowNo' => 1, 'decision' => 'block', 'hits' => []]], 'nextCursor' => null]));
+        $page = $sanction->listBatchResults(self::BATCH_ID, ['decision' => ['block', 'review'], 'tier' => 'HEADLINE', 'basis' => 'LINKED', 'limit' => 50]);
+        $this->assertSame('block', $page->items()[0]['decision']);
+        $this->assertStringEndsWith('/batches/' . self::BATCH_ID . '/results?limit=50&decision=block%2Creview&tier=HEADLINE&basis=LINKED', $http->lastCall()['url']);
+
+        $http->pushJson(200, self::envelope(['row' => ['rowNo' => 7, 'hits' => []]]));
+        $this->assertSame(7, $sanction->getBatchResultRow(self::BATCH_ID, 7)['row']['rowNo']);
+        $this->assertStringEndsWith('/batches/' . self::BATCH_ID . '/results/7', $http->lastCall()['url']);
+
+        $http->pushJson(200, self::envelope(['url' => 'https://storage.example.com/report.pdf?X-Amz-Signature=x', 'expiresAt' => '2026-11-25T10:05:00.000Z', 'sha256' => str_repeat('b', 64), 'bytes' => 1024, 'fileName' => 'report.pdf']));
+        $this->assertSame(1024, $sanction->getBatchReportUrl(self::BATCH_ID, BatchReportFormat::PDF, 'en')['bytes']);
+        $this->assertStringEndsWith('/batches/' . self::BATCH_ID . '/reports/pdf?lang=en', $http->lastCall()['url']);
+
+        $http->pushJson(200, self::envelope(['batch' => self::batch(['status' => BatchStatus::CANCELLED]), 'note' => 'Rows screened before the cancellation stay billed.']));
+        $sanction->cancelBatch(self::BATCH_ID, self::ACTOR);
+        $this->assertSame('{}', $http->lastCall()['body'], 'an empty body is an object');
+
+        $http->pushJson(200, self::envelope(['certificate' => ['batchId' => self::BATCH_ID]]));
+        $this->assertSame(self::BATCH_ID, $sanction->eraseBatch(self::BATCH_ID, self::ACTOR, 'customer request')['certificate']['batchId']);
+        $call = $http->lastCall();
+        $this->assertSame('DELETE', $call['method']);
+        $this->assertStringEndsWith('/api/v1/sanction/batches/' . self::BATCH_ID, $call['url']);
+        $this->assertSame(['reason' => 'customer request'], json_decode((string) $call['body'], true));
+        $this->assertSame(self::ACTOR, $call['headers']['X-Actor-Id']);
+
+        $http->pushJson(200, self::envelope(['certificate' => ['batchId' => self::BATCH_ID, 'pdfUrl' => 'https://storage.example.com/c.pdf']]));
+        $sanction->getBatchErasureCertificate(self::BATCH_ID);
+        $this->assertStringEndsWith('/batches/' . self::BATCH_ID . '/erasure-certificate', $http->lastCall()['url']);
+
+        $http->pushJson(200, self::envelope(['lists' => []]));
+        $sanction->listCatalog('sanctions');
+        $this->assertStringEndsWith('/api/v1/sanction/lists?riskDomain=sanctions', $http->lastCall()['url']);
+    }
+
+    public function testUploadBatchFilePutsEachPartWithoutCredentials(): void
+    {
+        [$sanction, $http] = $this->make();
+        $csv = "Ad Soyad,Ülke\nDeniz Örnekoğlu,TR\nÖrnek Lojistik A.Ş.,TR\n";
+        $path = tempnam(sys_get_temp_dir(), 'lunixi-batch-');
+        file_put_contents($path, $csv);
+        try {
+            $parts = [];
+            for ($offset = 0, $partNo = 1; $offset < strlen($csv); $offset += 20, $partNo++) {
+                $parts[] = ['partNo' => $partNo, 'url' => self::STORAGE . "/input.csv?partNumber={$partNo}", 'bytes' => min(20, strlen($csv) - $offset), 'expiresAt' => '2026-11-25T10:00:00.000Z'];
+            }
+            $http->pushJson(201, self::envelope(['uploadId' => 'up-1', 'partSize' => 20, 'expiresAt' => '2026-11-25T10:00:00.000Z', 'parts' => $parts]));
+            foreach ($parts as $part) {
+                $http->push(new HttpResponse(200, ['etag' => '"etag-' . $part['partNo'] . '"'], ''));
+            }
+            $http->pushJson(200, self::envelope(['batch' => self::batch(['status' => BatchStatus::UPLOADED]), 'columns' => ['Ad Soyad'], 'suggestedMapping' => ['Ad Soyad' => 'name'], 'unmappedColumns' => [], 'warnings' => []]));
+
+            $result = $sanction->uploadBatchFile(self::BATCH_ID, $path, self::ACTOR, 'customers.csv');
+
+            $this->assertSame(['Ad Soyad' => 'name'], $result['suggestedMapping']);
+            $session = $http->calls[0];
+            $this->assertStringEndsWith('/batches/' . self::BATCH_ID . '/upload-session', $session['url']);
+            $this->assertSame(self::ACTOR, $session['headers']['X-Actor-Id']);
+            $this->assertSame(
+                ['fileName' => 'customers.csv', 'contentType' => 'text/csv', 'bytes' => strlen($csv), 'sha256' => hash('sha256', $csv)],
+                json_decode((string) $session['body'], true)
+            );
+            $puts = array_values(array_filter($http->calls, static fn (array $call): bool => $call['method'] === 'PUT'));
+            $this->assertCount(count($parts), $puts);
+            $this->assertSame($csv, implode('', array_map(static fn (array $put): string => (string) $put['body'], $puts)), 'the parts are the file, in order');
+            foreach ($puts as $put) {
+                $this->assertStringStartsWith(self::STORAGE, $put['url']);
+                $this->assertSame(['Content-Length' => (string) strlen((string) $put['body'])], $put['headers'], 'only Content-Length, never the access token');
+            }
+            $complete = $http->lastCall();
+            $this->assertStringEndsWith('/batches/' . self::BATCH_ID . '/upload-complete', $complete['url']);
+            $this->assertSame(
+                ['uploadId' => 'up-1', 'parts' => array_map(static fn (array $part): array => ['partNo' => $part['partNo'], 'etag' => '"etag-' . $part['partNo'] . '"'], $parts)],
+                json_decode((string) $complete['body'], true)
+            );
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function testUploadBatchFileStopsOnAStorageErrorOrAnUnusableSession(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'lunixi-batch-');
+        file_put_contents($path, "Ad Soyad\nDeniz Örnekoğlu\n");
+        try {
+            [$sanction, $http] = $this->make();
+            $http->pushJson(201, self::envelope(['uploadId' => 'up-1', 'parts' => [['partNo' => 1, 'url' => self::STORAGE . '/x', 'bytes' => filesize($path)]]]));
+            $http->push(new HttpResponse(403, [], '<Error><Code>AccessDenied</Code></Error>'));
+            try {
+                $sanction->uploadBatchFile(self::BATCH_ID, $path, self::ACTOR, 'customers.csv');
+                $this->fail('a refused part must throw');
+            } catch (ApiException $e) {
+                $this->assertSame(403, $e->getStatusCode());
+                $this->assertSame('AccessDenied', $e->getErrorCode());
+            }
+            $this->assertSame(2, $http->callCount(), 'no completion after a failed part');
+
+            [$sanction, $http] = $this->make();
+            $http->pushJson(201, self::envelope(['uploadId' => 'up-1', 'parts' => [['partNo' => 1, 'url' => self::STORAGE . '/x', 'bytes' => 3]]]));
+            try {
+                $sanction->uploadBatchFile(self::BATCH_ID, $path, self::ACTOR, 'customers.csv');
+                $this->fail('a session that does not cover the file must throw');
+            } catch (ApiException $e) {
+                $this->assertStringContainsString('usable upload parts', $e->getMessage());
+            }
+            $this->assertSame(1, $http->callCount(), 'no PUT');
+
+            [$sanction, $http] = $this->make();
+            foreach ([
+                static fn () => $sanction->uploadBatchFile(self::BATCH_ID, $path, self::ACTOR),
+                static fn () => $sanction->uploadBatchFile(self::BATCH_ID, $path, self::ACTOR, 'customers.txt'),
+                static fn () => $sanction->uploadBatchFile(self::BATCH_ID, $path . '.missing', self::ACTOR, 'customers.csv'),
+                static fn () => $sanction->uploadBatchFile(self::BATCH_ID, $path, '', 'customers.csv'),
+            ] as $index => $call) {
+                try {
+                    $call();
+                    $this->fail("upload case {$index} must be refused before sending");
+                } catch (ConfigurationException $e) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+            $this->assertSame(0, $http->callCount());
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function testBulkScreeningWebhookEvents(): void
+    {
+        $this->assertSame('sanction.batch_screening.completed', SanctionEvents::BATCH_SCREENING_COMPLETED);
+        $this->assertSame('sanction.batch_screening.failed', SanctionEvents::BATCH_SCREENING_FAILED);
+        $this->assertSame('sanction.batch_screening.erased', SanctionEvents::BATCH_SCREENING_ERASED);
+    }
+
     /** The route table's single source is the Node SDK's SANCTION_ROUTES. */
     public function testTheRouteTableMatchesTheNodeSdk(): void
     {
@@ -366,7 +670,7 @@ final class SanctionClientTest extends TestCase
             $this->markTestSkipped('node is not installed');
         }
         $json = shell_exec(escapeshellarg($node) . ' -e ' . escapeshellarg(
-            'const v = require(process.argv[1]); process.stdout.write(JSON.stringify({ routes: v.SANCTION_ROUTES, nested: v.SANCTION_NESTED_FIELDS, values: v.SANCTION_VALUE_SETS }))'
+            'const v = require(process.argv[1]); process.stdout.write(JSON.stringify({ routes: v.SANCTION_ROUTES, nested: v.SANCTION_NESTED_FIELDS, values: v.SANCTION_VALUE_SETS, events: v.SanctionEvents, batch: { status: v.SanctionBatchStatus, decision: v.SanctionBatchDecision, rowStatus: v.SanctionBatchRowStatus, tier: v.SanctionBatchTier, reportFormat: v.SanctionBatchReportFormat, mappingField: v.SanctionBatchMappingField, reasonCode: v.SanctionBatchReasonCode, failureCode: v.SanctionBatchFailureCode, invalidReason: v.SanctionBatchInvalidReason, pricingSource: v.SanctionBatchPricingSource } }))'
         ) . ' ' . escapeshellarg($source));
         $node = json_decode((string) $json, true);
         $this->assertSame($node['routes'], SanctionRoutes::ROUTES);
@@ -374,5 +678,17 @@ final class SanctionClientTest extends TestCase
         $this->assertSame($node['values'], SanctionRoutes::VALUE_SETS);
         $this->assertSame(RiskDomain::ALL, SanctionRoutes::VALUE_SETS['screenName.riskDomains']);
         $this->assertSame(WalletScreenMode::ALL, SanctionRoutes::VALUE_SETS['screenWallet.mode']);
+        $this->assertSame($node['events'], (new \ReflectionClass(SanctionEvents::class))->getConstants());
+        $classes = [
+            'status' => 'BatchStatus', 'decision' => 'BatchDecision', 'rowStatus' => 'BatchRowStatus', 'tier' => 'BatchTier',
+            'reportFormat' => 'BatchReportFormat', 'mappingField' => 'BatchMappingField', 'reasonCode' => 'BatchReasonCode',
+            'failureCode' => 'BatchFailureCode', 'invalidReason' => 'BatchInvalidReason', 'pricingSource' => 'BatchPricingSource',
+        ];
+        foreach ($classes as $key => $class) {
+            $constants = (new \ReflectionClass('Lunixi\\Sdk\\Sanction\\' . $class))->getConstants();
+            unset($constants['ALL']);
+            $this->assertSame($node['batch'][$key], $constants, $class);
+            $this->assertSame(array_values($node['batch'][$key]), constant('Lunixi\\Sdk\\Sanction\\' . $class . '::ALL'), "{$class}::ALL");
+        }
     }
 }

@@ -71,7 +71,7 @@ final class ApiClient
      * @param string                              $path    Path beginning with "/" (signed verbatim as the canonical URL).
      * @param array<string,mixed>|\stdClass|null  $body    JSON body for the request, or null. An empty
      *   `\stdClass` sends `{}` (an empty PHP array would encode as `[]`).
-     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool} $options
+     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, actorId?:string} $options
      *   `retry` (default true): false sends the request once — no network / 5xx retry (401 re-auth still applies).
      * @return array<string,mixed> Decoded JSON response.
      * @throws ApiException
@@ -121,7 +121,7 @@ final class ApiClient
      * tell an empty or non-JSON 2xx body apart from a JSON one.
      *
      * @param array<string,mixed>|\stdClass|null $body
-     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool} $options
+     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, actorId?:string} $options
      * @throws ApiException
      */
     public function requestRaw(string $method, string $path, $body = null, array $options = []): HttpResponse
@@ -135,7 +135,7 @@ final class ApiClient
 
     /**
      * @param array<string,mixed>|\stdClass|null $body
-     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool} $options
+     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, actorId?:string} $options
      * @throws ApiException
      */
     private function send(string $method, string $path, $body, array $options, string $accept): HttpResponse
@@ -164,6 +164,11 @@ final class ApiClient
 
         for ($attempt = 1; ; $attempt++) {
             $headers = $this->buildHeaders($method, $signedPath, $rawBody, $stepUp, $idempotencyKey, $accept);
+            // Analyst identity on endpoints that record a person's action (sent only
+            // when the caller passes it; validated by the operation that needs it).
+            if (isset($options['actorId']) && is_string($options['actorId']) && $options['actorId'] !== '') {
+                $headers['X-Actor-Id'] = $options['actorId'];
+            }
 
             try {
                 $response = $this->http->send($method, $url, $headers, $rawBody, $this->config->timeout());

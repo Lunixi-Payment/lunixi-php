@@ -66,6 +66,13 @@ final class CreatePaymentLinkRequest
         'merchantNotifyEmails', 'metadata',
     ];
 
+    /**
+     * Fields a create body may carry besides FIELDS: `environment`. An update
+     * body does not take it. The routing pin of a link is `checkout.routing`
+     * (create and update).
+     */
+    public const CREATE_ONLY_FIELDS = ['environment'];
+
     /** Fixed at creation; an update naming one answers 422 `payment_link.link.immutable_field`. */
     public const IMMUTABLE_FIELDS = ['usage', 'amountMode', 'currency'];
 
@@ -160,6 +167,23 @@ final class CreatePaymentLinkRequest
     {
         self::assertOneOf($environment, [self::ENVIRONMENT_TEST, self::ENVIRONMENT_LIVE], 'environment');
         $this->payload['environment'] = $environment;
+        return $this;
+    }
+
+    /**
+     * Pins every payment of the link to a provider and/or one of your
+     * connections, sent as `checkout.routing`; the payment page never shows it.
+     * An update changes it with the whole `checkout` object. The connection
+     * must be in the link's environment (otherwise 400
+     * `payment.routing.pin_mismatch`, `details.mismatch` ENVIRONMENT). A target
+     * in maintenance or inactive does not stop the link: a STRICT pin is
+     * checked when the buyer pays.
+     */
+    public function withRouting(RoutingPin $routing): self
+    {
+        $checkout = is_array($this->payload['checkout'] ?? null) ? $this->payload['checkout'] : [];
+        $checkout['routing'] = $routing->toArray();
+        $this->payload['checkout'] = $checkout;
         return $this;
     }
 
@@ -429,6 +453,9 @@ final class CreatePaymentLinkRequest
         ];
         if ($enabledInstallments !== []) {
             $checkout['enabledInstallments'] = EnabledInstallments::require($enabledInstallments, 'checkout.enabledInstallments');
+        }
+        if (is_array($this->payload['checkout'] ?? null) && isset($this->payload['checkout']['routing'])) {
+            $checkout['routing'] = $this->payload['checkout']['routing'];
         }
         $this->payload['checkout'] = $checkout;
         return $this;

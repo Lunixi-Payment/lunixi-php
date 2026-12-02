@@ -27,6 +27,10 @@ use Lunixi\Sdk\Http\Envelope;
  *   confirmPaymentAction POST /api/v1/payments/{id}/actions/{actionId}/confirm     (step-up)
  *   resendPaymentAction  POST /api/v1/payments/{id}/actions/{actionId}/resend      (step-up)
  *   listPaymentMethods   GET  /api/v1/payments/methods[?paymentMethod=]            (step-up)
+ *   connections()->list  GET  /api/v1/payments/connections[?paymentMethod=]        (step-up)
+ *
+ * Every payment body takes an optional routing pin (`withRouting(RoutingPin)`):
+ * a provider and/or one of your connections, PREFER (default) or STRICT.
  *
  * Senetle Ödeme (promissory notes, `paymentMethod: PROMISSORY_NOTE`):
  *
@@ -71,9 +75,18 @@ final class PaymentClient
 
     private ApiClient $api;
 
+    private PaymentConnectionClient $connections;
+
     public function __construct(ApiClient $api)
     {
         $this->api = $api;
+        $this->connections = new PaymentConnectionClient($api);
+    }
+
+    /** Your provider connections, the targets of `routing.credentialId`. */
+    public function connections(): PaymentConnectionClient
+    {
+        return $this->connections;
     }
 
     /**
@@ -119,6 +132,7 @@ final class PaymentClient
     public function createMarketplaceIntent(array $request, ?string $idempotencyKey = null): array
     {
         self::assertNoRemovedAmountFields($request);
+        RoutingPin::assertBodyField($request);
         OrderDetails::assertComplete($request, 'A marketplace payment intent', true, true);
 
         return $this->api->request('POST', self::BASE . '/marketplace/intents', $request, [
@@ -192,6 +206,18 @@ final class PaymentClient
      *
      * @throws ApiException
      */
+    /** List reward programmes without creating a payment. @param array<string,mixed> $request @return array<string,mixed> */
+    public function listCardRewards(array $request): array
+    {
+        return $this->api->request('POST', self::BASE . '/direct/rewards/options', CardRewards::request($request), ['stepUp' => true]);
+    }
+
+    /** Query an expiring reward selection bound to this card and order. @param array<string,mixed> $request @return array<string,mixed> */
+    public function queryCardRewards(array $request): array
+    {
+        return $this->api->request('POST', self::BASE . '/direct/rewards/query', CardRewards::request($request, true), ['stepUp' => true]);
+    }
+
     public function directMethodPayment(DirectMethodPaymentRequest $request, ?string $idempotencyKey = null): MethodPaymentResult
     {
         $body = $request->toArray();

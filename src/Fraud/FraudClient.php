@@ -50,10 +50,14 @@ final class FraudClient
      */
     public FraudEventsClient $events;
 
+    /** UK APP reimbursement claims: `open()` is available with an API key. */
+    public FraudUkClaimsClient $ukClaims;
+
     public function __construct(ApiClient $api)
     {
         $this->api = $api;
         $this->events = new FraudEventsClient($api);
+        $this->ukClaims = new FraudUkClaimsClient($api);
     }
 
     public function evaluate(EvaluateRequest $request): FraudDecision

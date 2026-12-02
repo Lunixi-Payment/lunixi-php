@@ -216,6 +216,17 @@ final class CreateIntentRequest
         return $this;
     }
 
+    /**
+     * Pins the payment to a provider and/or one of your connections. The pin is
+     * written to the intent; the browser never sees it. STRICT: the form offers
+     * only the methods the target supports.
+     */
+    public function withRouting(RoutingPin $routing): self
+    {
+        $this->optional['routing'] = $routing->toArray();
+        return $this;
+    }
+
     /** @return array<string,mixed> The request body for the gateway. */
     public function toArray(): array
     {

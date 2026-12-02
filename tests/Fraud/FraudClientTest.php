@@ -9,11 +9,13 @@ use Lunixi\Sdk\Auth\Ed25519Signer;
 use Lunixi\Sdk\Auth\InMemoryTokenStore;
 use Lunixi\Sdk\Auth\TokenManager;
 use Lunixi\Sdk\Configuration;
+use Lunixi\Sdk\Exception\ConfigurationException;
 use Lunixi\Sdk\Fraud\EvaluateRequest;
 use Lunixi\Sdk\Fraud\FraudClient;
 use Lunixi\Sdk\Fraud\FraudDecisionValue;
 use Lunixi\Sdk\Fraud\FraudEvents;
 use Lunixi\Sdk\Tests\Support\FakeHttpClient;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class FraudClientTest extends TestCase
@@ -152,11 +154,84 @@ final class FraudClientTest extends TestCase
             'fraud.service.degraded',
             'fraud.service.recovered',
             'fraud.report.ready',
+            'fraud.uk_claim.deadline',
         ], FraudEvents::all());
 
         foreach (FraudEvents::all() as $key) {
             $this->assertStringStartsWith('fraud.', $key);
             $this->assertStringEndsNotWith('.v1', $key);
+        }
+    }
+
+    /** @return array<string,mixed> */
+    private static function ukClaim(): array
+    {
+        return [
+            'role' => 'sending',
+            'reportedAt' => '2026-11-24T09:15:00Z',
+            'externalClaimRef' => 'RCMS-2026-000123',
+            'payerType' => 'individual',
+            'payments' => [[
+                'executedAt' => '2026-11-23T16:02:00Z',
+                'amountMinor' => '250000',
+                'scheme' => 'faster_payments',
+                'receivingPspCode' => '040004',
+            ]],
+        ];
+    }
+
+    public function testUkClaimOpenSendsActorHeaderAndUnwraps(): void
+    {
+        [$fraud, $http] = $this->make();
+        $http->pushJson(201, ['success' => true, 'data' => ['id' => 'claim_1', 'channel' => 'api']]);
+
+        $claim = $fraud->ukClaims->open(self::ukClaim(), 'analyst.7');
+
+        $this->assertSame('claim_1', $claim['id']);
+        $call = $http->lastCall();
+        $this->assertSame('POST', $call['method']);
+        $this->assertStringEndsWith('/api/v1/fraud/uk-claims', $call['url']);
+        $this->assertSame('analyst.7', $call['headers']['X-Actor-Id']);
+        $body = json_decode((string) $call['body'], true);
+        $this->assertSame('250000', $body['payments'][0]['amountMinor']);
+    }
+
+    /** @return list<array{0:string}> */
+    public static function invalidActors(): array
+    {
+        return [[''], ['a:b'], ['a b'], [str_repeat('x', 65)]];
+    }
+
+    #[DataProvider('invalidActors')]
+    public function testUkClaimOpenRejectsInvalidActorBeforeSending(string $actor): void
+    {
+        [$fraud, $http] = $this->make();
+        $this->expectException(ConfigurationException::class);
+        try {
+            $fraud->ukClaims->open(self::ukClaim(), $actor);
+        } finally {
+            $this->assertSame(0, $http->callCount());
+        }
+    }
+
+    public function testUkClaimOpenRejectsUnknownFieldsNumericAmountsAndNonGbp(): void
+    {
+        [$fraud] = $this->make();
+        $cases = [
+            array_merge(self::ukClaim(), ['merchantId' => 'other']),
+            array_merge(self::ukClaim(), ['currency' => 'EUR']),
+            array_merge(self::ukClaim(), ['payments' => []]),
+        ];
+        $numeric = self::ukClaim();
+        $numeric['payments'][0]['amountMinor'] = 250000;
+        $cases[] = $numeric;
+        foreach ($cases as $claim) {
+            try {
+                $fraud->ukClaims->open($claim, 'analyst.7');
+                $this->fail('expected ConfigurationException');
+            } catch (ConfigurationException $e) {
+                $this->assertNotSame('', $e->getMessage());
+            }
         }
     }
 }

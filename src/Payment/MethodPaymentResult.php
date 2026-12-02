@@ -56,6 +56,12 @@ final class MethodPaymentResult
         return is_string($code) && $code !== '' ? $code : null;
     }
 
+    /** The routing pin result; null on a payment sent without `routing`. */
+    public function routing(): ?RoutingPinResult
+    {
+        return RoutingPinResult::fromData($this->data);
+    }
+
     /** Present while the buyer must act. */
     public function action(): ?PaymentAction
     {

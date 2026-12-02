@@ -44,8 +44,8 @@ final class SplitPaymentRequest
 
     /** Fields of one leg (gateway SplitPaymentLegDto). */
     public const LEG_FIELDS = [
-        'paymentMethod', 'cardToken', 'amount', 'force3D', 'installment', 'installmentQuoteToken',
-        'mobileBilling', 'wallet', 'promissoryNote',
+        'paymentMethod', 'cardToken', 'card', 'cardRewardSelection', 'amount', 'force3D', 'installment', 'installmentQuoteToken',
+        'routing', 'mobileBilling', 'wallet', 'promissoryNote',
     ];
 
     public const MIN_LEGS = 1;
@@ -143,6 +143,7 @@ final class SplitPaymentRequest
 
     /**
      * A stored card leg (`cardToken` of a card saved for `ownerRef`).
+     * `$routing` pins this leg to a provider and/or one of your connections.
      * @param mixed $amount Canonical money string; other types are rejected before coercion.
      */
     public function addCardLeg(
@@ -150,7 +151,8 @@ final class SplitPaymentRequest
         $amount,
         bool $force3D = false,
         ?int $installment = null,
-        ?string $installmentQuoteToken = null
+        ?string $installmentQuoteToken = null,
+        ?RoutingPin $routing = null
     ): self {
         $path = sprintf('legs[%d]', count($this->legs));
         if (trim($cardToken) === '' || strlen($cardToken) > self::CARD_TOKEN_MAX_LENGTH) {
@@ -183,20 +185,40 @@ final class SplitPaymentRequest
                 $path
             ));
         }
+        if ($routing !== null) {
+            $leg['routing'] = $routing->toArray();
+        }
         $this->legs[] = $leg;
 
+        return $this;
+    }
+
+    /** A 2D reward sale on a new card, within the existing split payment. @param mixed $amount @param mixed $rewardAmountMinor */
+    public function addRewardCardLeg(CardDetails $card, $amount, string $selectionId, $rewardAmountMinor, int $installment = 1, ?string $quoteToken = null): self
+    {
+        $raw = $card->toArray();
+        $leg = ['card' => $raw, 'amount' => self::requireAmount($amount, 'reward leg'),
+            'cardRewardSelection' => CardRewards::selection($selectionId, $rewardAmountMinor), 'installment' => $installment];
+        CardRewards::assertSelection($leg);
+        if ($installment < 1 || $installment > self::MAX_INSTALLMENT || ($installment > 1 && !$quoteToken))
+            throw new ConfigurationException('An installment reward leg requires a valid installment and quote token.');
+        $leg['card'] = array_intersect_key($raw, array_flip(['cardHolderName', 'cardNumber', 'expireMonth', 'expireYear', 'cvcNumber']));
+        if ($quoteToken !== null) $leg['installmentQuoteToken'] = $quoteToken;
+        $this->legs[] = $leg;
         return $this;
     }
 
     /**
      * A non-card leg. `$fields` are the provider's `inputFields` values (for
      * Faturana Yansıt `['gsmNumber' => '+905321234567']`), as in
-     * DirectMethodPaymentRequest::withMethodFields().
+     * DirectMethodPaymentRequest::withMethodFields(). `$routing` pins the leg
+     * to one of the provider's connections; a `providerCode` in it must equal
+     * `$providerCode`.
      *
      * @param array<string,mixed> $fields
      * @param mixed $amount Canonical money string; other types are rejected before coercion.
      */
-    public function addMethodLeg(string $paymentMethod, string $providerCode, $amount, array $fields = []): self
+    public function addMethodLeg(string $paymentMethod, string $providerCode, $amount, array $fields = [], ?RoutingPin $routing = null): self
     {
         $path = sprintf('legs[%d]', count($this->legs));
         $code = PaymentMethod::normalize($paymentMethod);
@@ -227,11 +249,16 @@ final class SplitPaymentRequest
             $block['noteCount'] = PromissoryNotePlan::requireNoteCount($block['noteCount'] ?? null, $path . '.' . $blockName . '.noteCount');
         }
 
-        $this->legs[] = [
+        $leg = [
             'paymentMethod' => $code,
             'amount' => self::requireAmount($amount, $path),
             $blockName => ['providerCode' => $providerCode] + $block,
         ];
+        if ($routing !== null) {
+            $leg['routing'] = $routing->toArray();
+            RoutingPin::assertBodyField($leg, $path . '.routing', $code, $providerCode);
+        }
+        $this->legs[] = $leg;
 
         return $this;
     }

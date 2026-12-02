@@ -30,10 +30,25 @@ final class SubscriptionEvents
     public const PENDING_CHANGE_APPLIED = 'subscription.pending_change_applied';
     public const PAYMENT_CARD_SWAPPED = 'subscription.payment_card_swapped';
     public const PAYMENT_METHOD_LOST = 'subscription.payment_method_lost';
+    /**
+     * A charge stopped because of the subscription's routing pin (a STRICT
+     * target cannot take it); read it with SubscriptionRoutingPinBlocked. The
+     * subscription waits in PAST_DUE (not canceled, not UNPAID) and the invoice
+     * is not retried automatically: change the pin with
+     * SubscriptionClient::updateRouting() (the open invoice is charged again
+     * in the next retry round) or, once the connection is fixed, retry the
+     * invoice. Sent once per block.
+     */
+    public const ROUTING_PIN_BLOCKED = 'subscription.routing_pin_blocked';
 
     // invoice.* (billing / renewals)
     public const INVOICE_CREATED = 'invoice.created';
     public const INVOICE_PAID = 'invoice.paid';
+    /**
+     * `data.retryable: false` (with `nextRetryAt: null`): the charge stopped
+     * because of the routing pin and is not retried automatically (`errorCode`
+     * is the `payment.routing.*` code).
+     */
     public const INVOICE_PAYMENT_FAILED = 'invoice.payment_failed';
     public const INVOICE_VOIDED = 'invoice.voided';
 

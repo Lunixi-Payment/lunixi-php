@@ -56,7 +56,39 @@ final class ScreenResult
      */
     public function isClear(): bool
     {
-        return $this->success() && $this->matches === [] && $this->isCoverageComplete();
+        return $this->success()
+            && $this->matches === []
+            && !in_array(strtolower((string) $this->decision()), ['review', 'block'], true)
+            && $this->isCoverageComplete();
+    }
+
+    /** `allow`, `review` or `block`; null on older replays. */
+    public function decision(): ?string
+    {
+        return SanctionValues::nullableString($this->data, 'decision');
+    }
+
+    /** e.g. REVIEW_HIGH_RISK_JURISDICTION when only the country made the screening a review. */
+    public function decisionReasonCode(): ?string
+    {
+        return SanctionValues::nullableString($this->data, 'decisionReasonCode');
+    }
+
+    /** @return string[] {@see CoverageReason} values. */
+    public function coverageReasons(): array
+    {
+        return SanctionValues::stringList($this->data, 'coverageReasons');
+    }
+
+    /**
+     * The country risk assessment ({@see JurisdictionRisk}). Null on
+     * screenings made before the country risk lists and on older replays.
+     */
+    public function jurisdictionRisk(): ?JurisdictionRisk
+    {
+        $value = $this->data['jurisdictionRisk'] ?? null;
+
+        return is_array($value) ? new JurisdictionRisk($value) : null;
     }
 
     /** @return SanctionMatch[] */

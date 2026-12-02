@@ -29,6 +29,12 @@ use Lunixi\Sdk\Exception\ConfigurationException;
  */
 final class SanctionInvoker
 {
+    /** `X-Actor-Id`: the person acting for your organization (1–64 chars, no `:`). */
+    public const ACTOR_ID_PATTERN = '/^[A-Za-z0-9._@+-]{1,64}$/';
+
+    /** Printable ASCII without spaces; the gateway keeps the first 160 characters. */
+    private const IDEMPOTENCY_KEY_PATTERN = '/^[\x21-\x7E]{8,160}$/';
+
     private ApiClient $api;
 
     public function __construct(ApiClient $api)
@@ -40,20 +46,30 @@ final class SanctionInvoker
      * @param array<string,string>     $pathParams Values of the `:name` segments of the path.
      * @param array<string,mixed>|null $body       Body fields; null values are dropped.
      * @param array<string,mixed>|null $query      Query filters; null and empty values are dropped.
+     * @param array{actorId?:?string, idempotencyKey?:?string} $headers `X-Actor-Id` and
+     *   `Idempotency-Key` of the routes that take them ({@see SanctionRoutes::ROUTES}).
      * @return array<string,mixed> The decoded envelope.
      * @throws ConfigurationException before sending, when the call does not fit the route.
      * @throws ApiException
      */
-    public function call(string $routeName, array $pathParams = [], ?array $body = null, ?array $query = null): array
+    public function call(string $routeName, array $pathParams = [], ?array $body = null, ?array $query = null, array $headers = []): array
     {
         $route = SanctionRoutes::ROUTES[$routeName] ?? null;
         if ($route === null) {
             throw new ConfigurationException("Unknown sanction route '{$routeName}'.");
         }
 
+        $options = [];
+        if (!empty($route['actorId'])) {
+            $options['actorId'] = self::actorId($headers['actorId'] ?? null);
+        }
+        if (!empty($route['idempotencyKey'])) {
+            $options['idempotencyKey'] = self::idempotencyKey($headers['idempotencyKey'] ?? null);
+        } elseif (isset($headers['screeningKey'])) {
+            $options['idempotencyKey'] = self::screeningIdempotencyKey($headers['screeningKey']);
+        }
         $path = self::fillPath($route['path'], $pathParams);
         $payload = $route['method'] === 'GET' ? null : self::checkBody($routeName, $route, $body ?? []);
-        $options = [];
         if ($query !== null) {
             $picked = self::pickQuery($routeName, $route['query'] ?? [], $query);
             if ($picked !== []) {
@@ -61,7 +77,8 @@ final class SanctionInvoker
             }
         }
 
-        $response = $this->api->request($route['method'], $path, $payload, $options);
+        // An empty body is sent as `{}` (an empty PHP array would encode as `[]`).
+        $response = $this->api->request($route['method'], $path, $payload === [] ? new \stdClass() : $payload, $options);
 
         if ($route['screening'] && isset($response['status']) && $response['status'] !== 'success') {
             $code = is_string($response['code'] ?? null) ? $response['code'] : null;
@@ -73,6 +90,51 @@ final class SanctionInvoker
         }
 
         return $response;
+    }
+
+    /**
+     * Validates the `X-Actor-Id` value; returns it trimmed.
+     *
+     * @param mixed $actorId
+     */
+    public static function actorId($actorId): string
+    {
+        $value = is_string($actorId) ? trim($actorId) : '';
+        if (preg_match(self::ACTOR_ID_PATTERN, $value) !== 1) {
+            throw new ConfigurationException(
+                'actorId (X-Actor-Id) is required: the person in your organization acting, 1-64 characters of letters, digits and . _ @ + -'
+            );
+        }
+
+        return $value;
+    }
+
+    /** @param mixed $key */
+    /**
+     * The optional key of a screening (name, wallet, website, account, public
+     * procurement ban): 8–120 printable ASCII characters without spaces
+     * (400 `sanction.idempotency_key.invalid` otherwise).
+     *
+     * @param mixed $key
+     */
+    private static function screeningIdempotencyKey($key): string
+    {
+        $value = is_string($key) ? trim($key) : '';
+        if (preg_match('/^[\x21-\x7E]{8,120}$/', $value) !== 1) {
+            throw new ConfigurationException('Idempotency-Key of a screening must be 8-120 printable ASCII characters without spaces.');
+        }
+
+        return $value;
+    }
+
+    private static function idempotencyKey($key): string
+    {
+        $value = is_string($key) ? trim($key) : '';
+        if (preg_match(self::IDEMPOTENCY_KEY_PATTERN, $value) !== 1) {
+            throw new ConfigurationException('Idempotency-Key must be 8-160 printable ASCII characters without spaces.');
+        }
+
+        return $value;
     }
 
     /**
@@ -107,13 +169,26 @@ final class SanctionInvoker
             }
         }
 
+        return self::checkNested($routeName, $routeName, $plain);
+    }
+
+    /**
+     * Checks the nested lists / objects and the value sets of one level.
+     * `$spec` is the table key of the level (`appendBatchRows.rows`),
+     * `$label` the place shown in an error (`appendBatchRows.rows[3]`).
+     *
+     * @param array<string,mixed> $plain
+     * @return array<string,mixed>
+     */
+    private static function checkNested(string $spec, string $label, array $plain): array
+    {
         foreach ($plain as $key => $value) {
-            $label = "{$routeName}.{$key}";
-            if (isset(SanctionRoutes::NESTED_FIELDS[$label])) {
-                $plain[$key] = self::checkRows($label, SanctionRoutes::NESTED_FIELDS[$label], $value);
+            $specKey = "{$spec}.{$key}";
+            if (isset(SanctionRoutes::NESTED_FIELDS[$specKey])) {
+                $plain[$key] = self::checkRows($specKey, "{$label}.{$key}", SanctionRoutes::NESTED_FIELDS[$specKey], $value);
             }
-            if (isset(SanctionRoutes::VALUE_SETS[$label])) {
-                self::checkValues($label, SanctionRoutes::VALUE_SETS[$label], $value);
+            if (isset(SanctionRoutes::VALUE_SETS[$specKey])) {
+                self::checkValues("{$label}.{$key}", SanctionRoutes::VALUE_SETS[$specKey], $value);
             }
         }
 
@@ -121,12 +196,19 @@ final class SanctionInvoker
     }
 
     /**
-     * @param array{required:string[],optional:string[]} $spec
+     * @param array{object?:bool,required:string[],optional:string[]} $spec
      * @param mixed $rows
-     * @return array<int,array<string,mixed>>
+     * @return array<int|string,mixed>
      */
-    private static function checkRows(string $label, array $spec, $rows): array
+    private static function checkRows(string $specKey, string $label, array $spec, $rows): array
     {
+        if (!empty($spec['object'])) {
+            if (!is_array($rows) || ($rows !== [] && self::isList($rows))) {
+                throw new ConfigurationException("{$label} must be an object.");
+            }
+
+            return self::checkNested($specKey, $label, self::fields($label, $rows, $spec['required'], $spec['optional']));
+        }
         if (!is_array($rows) || !self::isList($rows)) {
             throw new ConfigurationException("{$label} must be a list.");
         }
@@ -135,7 +217,7 @@ final class SanctionInvoker
             if (!is_array($row) || ($row !== [] && self::isList($row))) {
                 throw new ConfigurationException("{$label}[{$index}] must be an object.");
             }
-            $checked[] = self::fields("{$label}[{$index}]", $row, $spec['required'], $spec['optional']);
+            $checked[] = self::checkNested($specKey, "{$label}[{$index}]", self::fields("{$label}[{$index}]", $row, $spec['required'], $spec['optional']));
         }
 
         return $checked;

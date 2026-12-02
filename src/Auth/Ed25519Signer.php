@@ -41,11 +41,7 @@ final class Ed25519Signer
     public function __destruct()
     {
         if (isset($this->seed) && $this->seed !== '') {
-            try {
-                sodium_memzero($this->seed);
-            } catch (\SodiumException $e) {
-                // best-effort wipe
-            }
+            self::wipe($this->seed);
         }
     }
 
@@ -60,12 +56,26 @@ final class Ed25519Signer
             $keypair = sodium_crypto_sign_seed_keypair($this->seed);
             $secret = sodium_crypto_sign_secretkey($keypair);
             $signature = sodium_crypto_sign_detached($message, $secret);
-            sodium_memzero($secret);
-            sodium_memzero($keypair);
+            self::wipe($secret);
+            self::wipe($keypair);
 
             return base64_encode($signature);
         } catch (\SodiumException $e) {
             throw new SignatureException('Ed25519 signing failed: ' . $e->getMessage(), 0, $e);
+        }
+    }
+
+    /**
+     * Best-effort wipe of key material. sodium_compat (the polyfill WordPress
+     * and other hosts load when the sodium extension is missing) cannot wipe
+     * memory and throws; signing must still succeed there.
+     */
+    private static function wipe(string &$value): void
+    {
+        try {
+            sodium_memzero($value);
+        } catch (\SodiumException $e) {
+            // not supported by sodium_compat
         }
     }
 
@@ -79,7 +89,7 @@ final class Ed25519Signer
         try {
             $keypair = sodium_crypto_sign_seed_keypair($this->seed);
             $publicKey = sodium_crypto_sign_publickey($keypair);
-            sodium_memzero($keypair);
+            self::wipe($keypair);
         } catch (\SodiumException $e) {
             throw new SignatureException('Could not derive public key: ' . $e->getMessage(), 0, $e);
         }
@@ -101,8 +111,8 @@ final class Ed25519Signer
             $secret = sodium_crypto_sign_secretkey($keypair); // 64 bytes: seed || publicKey
             $seed = substr($secret, 0, 32);
             $publicKey = sodium_crypto_sign_publickey($keypair);
-            sodium_memzero($secret);
-            sodium_memzero($keypair);
+            self::wipe($secret);
+            self::wipe($keypair);
         } catch (\SodiumException $e) {
             throw new SignatureException('Keypair generation failed: ' . $e->getMessage(), 0, $e);
         }

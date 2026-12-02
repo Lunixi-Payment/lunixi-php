@@ -79,7 +79,8 @@ final class LunixiClient
         $this->subscriptions = new SubscriptionClient($this->api);
         $this->fraud = new FraudClient($this->api);
         $this->kyc = new KycClient($this->api);
-        $this->sanction = new SanctionClient($this->api);
+        // The transport also carries the batch file part PUTs to storage, outside ApiClient (no credentials).
+        $this->sanction = new SanctionClient($this->api, $http, $config->timeout());
         $this->marketplace = new MarketplaceClient($this->api);
         $this->identity = new IdentityClient($this->api);
         $this->wallet = new WalletClient($this->api);

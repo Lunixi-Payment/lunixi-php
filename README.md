@@ -60,7 +60,7 @@ Payment SDK v1 implemented & verified (**300 unit tests, 2041 assertions**, PHP 
 | `Payment\*` (DTOs) | `CreateIntentRequest` (current CreatePaymentIntentDto fields) + `DirectMethodPaymentRequest`/`DirectPaymentRequest` (marketplace 2D/3D base)/`CardDetails`/`InstallmentOptionsRequest`/`StoreCardRequest` + `Buyer`/`Address`/`BasketItem` (`itemType` PHYSICAL/VIRTUAL; optional `productCategory`, codes in `ProductCategory`; optional insurance fields for `createIntent`, checked before sending, categories in `InsuranceItemCategory`); result objects `CheckoutIntent`/`PaymentIntent`/`PaymentList`; `PaymentStatus`/`Currency` constants. Payment links: `CreatePaymentLinkRequest`/`PaymentLinkItem`/`PaymentLinkCustomField`, `PaymentLink`/`PaymentLinkList`/`PaymentLinkQrCode`, `PaymentLinkUsage`/`PaymentLinkAmountMode`/`PaymentLinkState`/`PaymentLinkAttemptState`. |
 | `Wallet\WalletClient` | Closed-loop wallet (`/api/v1/wallet/*`, 60 routes): `ping()` plus sub-clients `programs`, `endUsers`, `wallets`, `deposits`, `corporate`, `fees`, `transfers`, `withdrawals`, `operations`, `topups`, `payments`, `qr`, `bulkPayouts`. Every call is signed; requests are checked against `WalletRoutes` (unknown/missing field, non-digit amount, missing Idempotency-Key) before anything is sent. Lists return `WalletPage`; the QR image `WalletQrImage`; constants in `WalletAccountType`, `WalletKycLevel`, `WalletOtpChannel`, `WalletQrType`, `WalletQrImageFormat`, `WalletBulkTargetType`, `WalletEndUserStatus`, `WalletCorporateAccountStatus`. |
 | `BankConnect\BankConnectClient` | Bank accounts (`/api/v1/bank-connect`, product BANK_CONNECT): `listBanks`, `listConnections`/`getConnection`, `listAccounts`/`getAccount`, `listBalances`, `listTransactions`/`getTransaction` (each list with an `iterate…`), `requestSync`. Every call is signed; filters are checked before sending (unknown filter, value outside its set, amount or 92-day window rule). Results: `BankConnectPage`, `BankConnectBank`, `BankConnectConnection`, `BankConnectAccount` (+ `BankConnectFreshness`), `BankConnectBalance`, `BankConnectTransaction`, `BankConnectSyncRequest`; constants `BankConnectionStatus`, `BankAccountStatus`, `BankTransactionDirection`, `BankTransactionType`, `BankAvailability`, `BankCapability`, `BankSyncStatus`; webhook `BankConnectEvents` + `BankAccountTransactionReceived`. Money movement (scope `bank-connect:transfer`, key with an IP allowlist): `->transfers()` (`BankTransferClient`: `listPurposes`, `create`, `list`/`iterate`, `get`) and `->fx()` (`BankFxClient`: `listRates`, `createQuote`, `createOrder`, `listOrders`/`iterateOrders`, `getOrder`); `Idempotency-Key` generated when not passed; routes `BankTransferRoutes`; webhook `BankTransferEvents` + `BankTransferEvent`. |
-| `Sanction\SanctionClient` | Sanctions screening (`/api/v1/sanction/*`, product SANCTION_SERVICE, `sanction:view_results`; bearer only): `screenName` → `ScreenResult`, `screenWallet` → `WalletScreenResult`, `screenPublicProcurementBan` → `ProcurementBanScreenResult`, `screenAccount` / `screenTransaction` / `screenAdverseMedia` → `ScreenOutcome`; history, monitoring and entity-intelligence reads (`SanctionPage` lists with `iterate…`). `isClear()` only with no match and `coverageStatus` COMPLETE; a screening that cannot run (503) throws. Requests are checked against `SanctionRoutes` (the Node SDK's `SANCTION_ROUTES`); constants `RiskDomain`, `ScreenMode`, `WalletScreenMode`, `SubjectType`, `CoverageStatus`, `HitType`. |
+| `Sanction\SanctionClient` | Sanctions screening (`/api/v1/sanction/*`, product SANCTION_SERVICE, `sanction:view_results`; bearer only): `screenName` → `ScreenResult`, `screenWallet` → `WalletScreenResult`, `screenWebsite` → `WebsiteScreenResult`, `screenPublicProcurementBan` → `ProcurementBanScreenResult`, `screenAccount` / `screenTransaction` / `screenAdverseMedia` → `ScreenOutcome`; history, monitoring and entity-intelligence reads (`SanctionPage` lists with `iterate…`); bulk screening jobs (`createBatch`, `appendBatchRows` / `uploadBatchFile`, `submitBatch`, results, signed report URLs, erasure; writes take `$actorId` → `X-Actor-Id`). `isClear()` only with no match and `coverageStatus` COMPLETE; a screening that cannot run (503) throws. Requests are checked against `SanctionRoutes` (the Node SDK's `SANCTION_ROUTES`); constants `RiskDomain`, `ScreenMode`, `WalletScreenMode`, `SubjectType`, `CoverageStatus`, `HitType`. |
 | `Payment\PromissoryNote*` + `Reference\ReferenceClient` | Senetle Ödeme (`PROMISSORY_NOTE`): plan rules `PromissoryNotePlan`, results `PromissoryNotes`/`PromissoryNote`/`PromissoryNoteDocument` (PDF), constants `PromissoryNoteStatus`/`PromissoryNoteCancelResult`/`PromissoryNoteEvents`, webhook `PromissoryNoteEvent`; Türkiye address codes for ADDRESS fields (`listProvinces`/`listDistricts`/`listNeighborhoods`). |
 | `Insurance\InsuranceClient` | Insurance (`/api/v1/insurance`, product INSURANCE_SERVICE): `listProducts`/`searchProducts`, `listReferenceValues`, `createQuote`/`getQuote`, `createOrder`/`listOrders`/`getOrder`, `bindPayment`, `confirmPayment`, `issuePolicy`, `cancelOrder`, `refundPremium`, `getPolicyDocument`/`getPolicyReceipt`/`getPolicyCertificate` (PDF), `createLead`/`listLeads`/`getLead`, `getReconciliationSummary`/`listReconciliationOrders`/`exportReconciliation` (CSV); each list with an `iterate…`. Every call is signed; fields, filters and the `Idempotency-Key` are checked before sending. Helpers `consentFromQuote()` and `premiumBasketItem()`. Results: `InsuranceProduct`, `InsuranceQuoteSet`/`InsuranceQuoteOption` (`InsuranceUnderwriter`, `InsuranceExcludedQuoteOption`), `InsuranceOrder`, `InsuranceLead`, `InsurancePage`, `InsuranceReconciliation*`, `InsurancePolicyDocument`; value sets `Insurance*Status` (`InsuranceLeadStatus` included), `InsurancePremiumCollectedBy`, `InsurancePaymentMode`, `InsuranceReferenceKind`; webhook `InsuranceEvents` + `InsuranceWebhookData` (order events) and `InsuranceLeadWebhookData` (lead events). |
 | `Webhook\WebhookVerifier` + `WebhookEvent` | Verifies inbound webhooks fail-closed: v2 = HMAC-SHA256 over the exact raw body (`v2=` header items; during a secret rotation any one matching item is enough). |
@@ -408,6 +408,70 @@ $request = (new DirectMethodPaymentRequest('5000', 'TRY', 'WC-1043'))
     ->withBillingAddress($billingAddress)
     ->withBasketItems($basketItems);
 ```
+
+#### Pinning a payment to a provider or connection (`routing`)
+
+Every payment body (`DirectMethodPaymentRequest`, `CreateIntentRequest`,
+`DirectPaymentRequest` for marketplace charges, `SplitPaymentRequest` legs,
+`CreatePaymentLinkRequest`, `CreateSubscriptionRequest`,
+`InstallmentOptionsRequest`) takes `withRouting(RoutingPin $pin)`:
+
+- `RoutingPin::credential($credentialId, $mode)`: one of your connections, for
+  example two accounts of the same provider with different settlement terms.
+  List them once at setup time with `$lunixi->payments()->connections()->list()`
+  (or copy the id from the panel) and keep the ids in your configuration; they
+  do not change. `RoutingPin::provider($providerCode, $mode)` pins a provider.
+- `RoutingPinMode::PREFER` (default) tries the target first and falls back to
+  normal routing; `STRICT` uses only the target and answers 422
+  `payment.routing.pin_not_eligible` (`details.reason`) before any bank call.
+- Non-card methods: the block's `providerCode` stays strict; a pin's
+  `providerCode` must equal it. `BANK_TRANSFER` takes no pin.
+- A pinned payment's result carries `routing()` (`RoutingPinResult`:
+  `requested()`, `outcome()`, `reason()`); without a pin it is null.
+- `PaymentConnectionEvents::STATUS_CHANGED` (`payment.connection.status_changed`,
+  `PaymentConnectionStatusChanged::fromEvent()`: `credentialId()`,
+  `merchantId()`, `providerCode()`, `displayName()`, `environment()`,
+  `status()`, `previousStatus()`) tells you when the status of a connection
+  changes (maintenance, deactivated, reactivated or `DELETED`).
+- A payment link takes the pin as `checkout.routing` (`withRouting()` sets it;
+  an update changes it with the whole `checkout` array).
+- A subscription stores the pin for its charges; change or remove it with
+  `$lunixi->subscriptions()->updateRouting($id, $pin|null, $reason)`.
+  `Subscription::routing()` (`SubscriptionRouting`: `requested()`,
+  `isBlocked()`, `blockCode()`, `blockReason()`, `blockedAt()`) shows whether
+  charges are stopped by the pin (`SubscriptionEvents::ROUTING_PIN_BLOCKED`,
+  `SubscriptionRoutingPinBlocked::fromEvent()`).
+
+```php
+use Lunixi\Sdk\Exception\ApiException;
+use Lunixi\Sdk\Payment\RoutingPin;
+use Lunixi\Sdk\Payment\RoutingPinErrorCode;
+use Lunixi\Sdk\Payment\RoutingPinMode;
+
+$connections = $lunixi->payments()->connections()->list(PaymentMethod::CARD)->connections();
+// e.g. keep $connections[$i]->credentialId() as $config['nextDayConnectionId']
+
+$request = (new DirectMethodPaymentRequest('10000', 'TRY', 'WC-1044'))
+    ->withCard($card)
+    ->withRouting(RoutingPin::credential($config['nextDayConnectionId'], RoutingPinMode::STRICT))
+    ->withBuyer($buyer)
+    ->withBillingAddress($billingAddress)
+    ->withBasketItems($basketItems);
+
+try {
+    $result = $lunixi->payments()->directMethodPayment($request, $idempotencyKey);
+    $routing = $result->routing();                  // null on a payment without a pin
+    $outcome = $routing !== null ? $routing->outcome() : null; // APPLIED
+} catch (ApiException $e) {
+    if ($e->getErrorCode() === RoutingPinErrorCode::PIN_NOT_ELIGIBLE) {
+        // nothing was charged; details.reason, e.g. MAINTENANCE
+    }
+}
+```
+
+An installment quote is bound to the pin: ask `installmentOptions()` with the
+same `withRouting()` you charge with (`installment.quote.pin_mismatch`
+otherwise).
 
 #### Open banking and shopping loan
 
@@ -983,6 +1047,99 @@ parties holding the address) apart from `hits()` (your own list and crypto
 intelligence). A procurement-ban result stays not clear while the Turkish KİK
 list is in `uncoveredSources()`.
 
+#### Country risk and website screening
+
+`withNationality()`, `withResidenceCountry()` (a person) and
+`withRegistrationCountry()` (an organization) take ISO 3166-1 alpha-2 codes read
+only by the country risk lists (`JurisdictionListCode`): the FATF call-for-action
+list turns an `allow` into a `review` (`decisionReasonCode()`
+`REVIEW_HIGH_RISK_JURISDICTION`); the FATF increased-monitoring list and the EU
+high-risk third countries are information only. A country never blocks, and
+name matching does not read these fields.
+
+```php
+use Lunixi\Sdk\Sanction\JurisdictionRiskEffect;
+
+$result = $lunixi->sanction()->screenName(
+    (new ScreenNameRequest('Deniz Örnekoğlu'))->withSubjectType(SubjectType::PERSON)->withNationality('TR')
+);
+$risk = $result->jurisdictionRisk(); // null on older screenings
+if ($risk !== null && $risk->effect() === JurisdictionRiskEffect::REVIEW) {
+    foreach ($risk->matches() as $match) {
+        // $match->field(), $match->country(), $match->listCode(), $match->listDate()
+    }
+}
+
+$site = $lunixi->sanction()->screenWebsite(
+    'https://www.example.com/path',
+    ['customerReference' => 'cust_84213'],
+    'site-check-cust_84213' // optional Idempotency-Key (8–120 characters)
+);
+// $site->domain(): the compared host; $site->hits()[0]->matchType(): EXACT_HOST | PARENT_DOMAIN
+```
+
+A field that does not apply to the subject type is refused with 400 `sanction.screen_name.failed`,
+details.issues[].code `FIELD_NOT_APPLICABLE_FOR_SUBJECT_TYPE`; an invalid code likewise
+(`NATIONALITY_INVALID`, `RESIDENCE_COUNTRY_INVALID`, `REGISTRATION_COUNTRY_INVALID`).
+`JurisdictionRisk::status()` is `ASSESSED`, `NO_COUNTRY` or `UNAVAILABLE` (lists not
+read; `coverageReasons()` has `JURISDICTION_LISTS_UNAVAILABLE`). A website hit is the
+listed host itself (`EXACT_HOST`) or a subdomain of it (`PARENT_DOMAIN`); the decision
+is `review` or `allow`. `screenName()`, `screenWallet()`, `screenWebsite()`,
+`screenAccount()`, `screenTransaction()` and `screenPublicProcurementBan()` take an optional
+`$idempotencyKey`, sent as the `Idempotency-Key` header (8–120 printable ASCII
+characters without spaces; otherwise 400 `sanction.idempotency_key.invalid`). Bulk
+rows and columns take the same three fields (`BatchMappingField::NATIONALITY`,
+`RESIDENCE_COUNTRY`, `REGISTRATION_COUNTRY`); a row read with `getBatchResultRow()`
+may carry `jurisdictionRisk` (`field`, `country`, `listCode`, `listName`, `effect`,
+`listDate`). The
+webhook `SanctionEvents::MONITORING_JURISDICTION_RISK_FOUND`
+(`sanction.monitoring.jurisdiction_risk_found`) reports a monitored subject whose
+country entered the FATF call-for-action list.
+
+#### Bulk screening
+
+Screen a whole customer file (or many API rows) as one job and download signed
+reports. Writes need `sanction:batch_screen` and `$actorId` (sent as
+`X-Actor-Id`: the person in your organization acting); reads need
+`sanction:batch_view`.
+
+```php
+use Lunixi\Sdk\Sanction\BatchReportFormat;
+use Lunixi\Sdk\Sanction\SanctionEvents;
+
+$sanction = $lunixi->sanction();
+$actor = 'compliance.analyst@example.com';
+
+$batch = $sanction->createBatch(
+    ['name' => 'Q4 customer review', 'retentionDays' => 30, 'listScope' => ['riskDomain' => 'sanctions']],
+    $actor,
+    'q4-customer-review' // Idempotency-Key
+)['batch'];
+
+// A .csv or .xlsx file: hashed, uploaded part by part to signed storage URLs, completed.
+$upload = $sanction->uploadBatchFile($batch['batchId'], '/path/to/customers.csv', $actor);
+$sanction->setBatchColumnMapping($batch['batchId'], $upload['suggestedMapping'], $actor);
+// …or API rows instead of a file:
+// $sanction->appendBatchRows($batch['batchId'], 0, [['name' => 'Deniz Örnekoğlu', 'country' => 'TR']], $actor);
+
+// Once getBatchValidation() reports VALIDATED: confirm the estimate you showed, then submit.
+$estimate = $sanction->getBatchEstimate($batch['batchId']);
+$sanction->submitBatch($batch['batchId'], $estimate['estimateAmountMinor'], $actor);
+
+// On the SanctionEvents::BATCH_SCREENING_COMPLETED webhook:
+foreach ($sanction->iterateBatchResults($batch['batchId'], ['decision' => ['block', 'review']]) as $row) {
+    // $row['rowNo'], $row['customerReference'], $row['decision']; getBatchResultRow() for the hits
+}
+$report = $sanction->getBatchReportUrl($batch['batchId'], BatchReportFormat::PDF, 'en'); // signed URL, 300 s
+```
+
+One active job per merchant; a file of at most 200 MB / 500,000 rows / 64
+columns; 5000 API rows per chunk. Heavy writes may answer 503
+`sanction.batch.capacity_busy` (`ApiException::getRetryAfter()`). A changed
+price or row count at submit is 409 `sanction.batch.estimate_mismatch`. The
+file parts go straight to the storage host with only the body and its
+Content-Length; the access token is never sent there.
+
 ### Insurance
 
 `$lunixi->insurance()` sells and services insurance for your basket items
@@ -1143,3 +1300,7 @@ composer lint     # php -l on src/
 
 The request signing this SDK implements is documented in
 [REST without an SDK](https://docs.lunixi.com/getting-started/sdks#rest-without-an-sdk).
+
+### Card rewards
+
+See [Card rewards](docs/card-rewards.md) for signed balance queries, approved reward selections on direct or split payments, and allocation reporting.

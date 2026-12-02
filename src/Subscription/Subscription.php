@@ -143,6 +143,12 @@ final class Subscription
         return self::str($this->data['updatedAt'] ?? null);
     }
 
+    /** The routing pin of the subscription's charges; null when it has none. */
+    public function routing(): ?SubscriptionRouting
+    {
+        return SubscriptionRouting::fromData($this->data);
+    }
+
     public function isActive(): bool
     {
         return in_array($this->status(), SubscriptionStatus::ACTIVE_STATES, true);

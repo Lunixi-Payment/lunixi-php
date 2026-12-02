@@ -2,7 +2,21 @@
 
 declare(strict_types=1);
 
-namespace Lunixi\Sdk\Tests\Auth;
+namespace Lunixi\Sdk\Auth {
+    /**
+     * Test double: with the flag set, behaves like sodium_compat's
+     * sodium_memzero(), which cannot wipe memory and throws.
+     */
+    function sodium_memzero(string &$value): void
+    {
+        if (!empty($GLOBALS['lunixi_test_memzero_unsupported'])) {
+            throw new \SodiumException('This is not implemented in sodium_compat.');
+        }
+        \sodium_memzero($value);
+    }
+}
+
+namespace Lunixi\Sdk\Tests\Auth {
 
 use Lunixi\Sdk\Auth\CanonicalRequest;
 use Lunixi\Sdk\Auth\Ed25519Signer;
@@ -33,6 +47,30 @@ final class Ed25519SignerTest extends TestCase
         );
 
         $this->assertTrue($ok, 'gateway-equivalent Ed25519 verification must accept the signature');
+    }
+
+    /**
+     * sodium_compat (loaded by WordPress and others when the sodium extension
+     * is missing) signs, but throws from sodium_memzero(). Signing, key export
+     * and key generation must still succeed there.
+     */
+    public function testSigningWorksWhenTheHostCannotWipeMemory(): void
+    {
+        $keys = Ed25519Signer::generateKeyPair();
+        $GLOBALS['lunixi_test_memzero_unsupported'] = true;
+        try {
+            $signer = new Ed25519Signer($keys['privateKey']);
+            $canonical = CanonicalRequest::build('POST', '/api/v1/auth/token', '2026-12-02T10:00:00Z', 'nonce-compat');
+            $signature = base64_decode($signer->sign($canonical), true);
+            $rawPublic = self::rawPublicKeyFromPem($signer->publicKeyPem());
+            $generated = Ed25519Signer::generateKeyPair();
+            unset($signer);
+        } finally {
+            unset($GLOBALS['lunixi_test_memzero_unsupported']);
+        }
+
+        $this->assertTrue(sodium_crypto_sign_verify_detached($signature, $canonical, $rawPublic));
+        $this->assertStringContainsString('BEGIN PRIVATE KEY', $generated['privateKey']);
     }
 
     public function testGeneratedKeypairPemsAreWellFormed(): void
@@ -108,4 +146,5 @@ final class Ed25519SignerTest extends TestCase
     {
         return preg_replace('/\s+/', '', $pem) ?? $pem;
     }
+}
 }

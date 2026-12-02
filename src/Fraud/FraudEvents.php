@@ -45,6 +45,9 @@ final class FraudEvents
      */
     public const REPORT_READY = 'fraud.report.ready';
 
+    /** A UK APP claim obligation (receiving-firm notice, reimbursement, hard close) is due soon or overdue. */
+    public const UK_CLAIM_DEADLINE = 'fraud.uk_claim.deadline';
+
     /**
      * Every fraud webhook event type, in catalogue order.
      *
@@ -60,6 +63,7 @@ final class FraudEvents
             self::SERVICE_DEGRADED,
             self::SERVICE_RECOVERED,
             self::REPORT_READY,
+            self::UK_CLAIM_DEADLINE,
         ];
     }
 

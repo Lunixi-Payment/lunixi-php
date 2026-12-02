@@ -186,6 +186,16 @@ final class DirectPaymentRequest
         return $this;
     }
 
+    /**
+     * Pins the marketplace charge to a provider and/or one of your connections
+     * (one route for every seller leg).
+     */
+    public function withRouting(RoutingPin $routing): self
+    {
+        $this->data['routing'] = $routing->toArray();
+        return $this;
+    }
+
     /** @return array<string,mixed> */
     public function toArray(): array
     {

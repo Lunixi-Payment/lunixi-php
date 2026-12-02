@@ -14,6 +14,7 @@ use Lunixi\Sdk\Payment\CheckoutIntent;
 use Lunixi\Sdk\Payment\CreateIntentRequest;
 use Lunixi\Sdk\Payment\DirectPaymentRequest;
 use Lunixi\Sdk\Payment\PaymentClient;
+use Lunixi\Sdk\Payment\RoutingPin;
 
 /**
  * Marketplace (alt bayi split) operations.
@@ -108,6 +109,7 @@ final class MarketplaceClient
         PaymentClient::assertNoRemovedAmountFields($payload);
         PaymentClient::assertPreauthField($payload);
         OrderDetails::assertComplete($payload, 'A marketplace card charge');
+        RoutingPin::assertBodyField($payload);
 
         return $this->api->request('POST', self::PAY_BASE . '/' . ($threeDS ? '3d' : '2d'), $payload, [
             'stepUp' => true,

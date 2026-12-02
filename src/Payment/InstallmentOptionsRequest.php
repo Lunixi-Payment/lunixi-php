@@ -65,6 +65,18 @@ final class InstallmentOptionsRequest
         return $this;
     }
 
+    /**
+     * The routing pin you will charge with: the table is computed for the
+     * pinned target (STRICT: only the installments it is authorized for) and
+     * the quote token is bound to the pin. A charge with another pin answers
+     * 422 `installment.quote.pin_mismatch`.
+     */
+    public function withRouting(RoutingPin $routing): self
+    {
+        $this->data['routing'] = $routing->toArray();
+        return $this;
+    }
+
     public function withFormat(string $format): self
     {
         $this->data['format'] = $format;

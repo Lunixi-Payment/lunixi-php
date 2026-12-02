@@ -173,6 +173,13 @@ final class DirectMethodPaymentRequest
     }
 
     /** Card only. `true` charges with 3D Secure: the response carries a REDIRECT action. */
+    /** Attach the exact reward amount approved by the buyer. @param mixed $amountMinor */
+    public function withCardRewardSelection(string $selectionId, $amountMinor): self
+    {
+        $this->data['cardRewardSelection'] = CardRewards::selection($selectionId, $amountMinor);
+        return $this;
+    }
+
     public function withForce3D(bool $force3D): self
     {
         $this->data['force3D'] = $force3D;
@@ -265,6 +272,20 @@ final class DirectMethodPaymentRequest
     }
 
     /**
+     * Pins the payment to a provider and/or one of your connections. Card:
+     * STRICT uses only the target (422 `payment.routing.pin_not_eligible` when
+     * it cannot take the payment, nothing is charged); PREFER (default) falls
+     * back to normal routing. Other methods: the block's `providerCode` stays
+     * strict and must equal the pin's `providerCode` when both are given; the
+     * mode applies to the connection choice. Not for BANK_TRANSFER.
+     */
+    public function withRouting(RoutingPin $routing): self
+    {
+        $this->data['routing'] = $routing->toArray();
+        return $this;
+    }
+
+    /**
      * An empty method block is sent as a JSON object (`{}`), not as a list.
      *
      * @return array<string,mixed>
@@ -300,7 +321,16 @@ final class DirectMethodPaymentRequest
 
         $body = ['paymentMethod' => $this->paymentMethod] + $this->data;
         $body[PaymentMethod::blockName($this->paymentMethod)] = $block === [] ? new \stdClass() : $block;
+        RoutingPin::assertBodyField(
+            $body,
+            'routing',
+            $this->paymentMethod,
+            $this->paymentMethod !== PaymentMethod::CARD && isset($block['providerCode']) && is_string($block['providerCode'])
+                ? $block['providerCode']
+                : null
+        );
 
+        CardRewards::assertSelection($body);
         return $body;
     }
 }

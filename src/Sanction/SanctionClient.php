@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace Lunixi\Sdk\Sanction;
 
+use Generator;
 use Lunixi\Sdk\ApiClient;
+use Lunixi\Sdk\Exception\ApiException;
+use Lunixi\Sdk\Exception\ConfigurationException;
+use Lunixi\Sdk\Http\CurlHttpClient;
 use Lunixi\Sdk\Http\Envelope;
+use Lunixi\Sdk\Http\HttpClientInterface;
 
 /**
  * Sanctions screening against the gateway (`/api/v1/sanction/*`).
@@ -20,9 +25,15 @@ use Lunixi\Sdk\Http\Envelope;
  * (no list publication can be pinned) is answered 503 and throws an
  * ApiException; it never comes back as an empty result.
  *
+ * The name, wallet, website, account, transaction and public procurement ban screenings
+ * take an optional `$idempotencyKey`, sent as the `Idempotency-Key` header
+ * (8–120 printable ASCII characters; 400 `sanction.idempotency_key.invalid`
+ * from the gateway otherwise). Nothing is sent without it.
+ *
  * Screening:
  *   screenName                  POST /screening/name                      → ScreenResult
  *   screenWallet                POST /screening/wallet                    → WalletScreenResult
+ *   screenWebsite               POST /screening/website                   → WebsiteScreenResult
  *   screenAccount               POST /screening/account                   → ScreenOutcome
  *   screenTransaction           POST /screening/transaction               → ScreenOutcome
  *   screenPublicProcurementBan  POST /intelligence/public-procurement-ban → ProcurementBanScreenResult
@@ -43,6 +54,31 @@ use Lunixi\Sdk\Http\Envelope;
  *   getOwnershipAggregation     GET  /intelligence/ownership-aggregation/{id}
  * Deny list (read):
  *   listBlacklistEntries        GET  /blacklist                           → SanctionPage
+ * Bulk screening (writes: `sanction:batch_screen` + `$actorId`; reads: `sanction:batch_view`):
+ *   listCatalog                 GET    /lists
+ *   createBatch                 POST   /batches                           (Idempotency-Key)
+ *   appendBatchRows             POST   /batches/{id}/rows
+ *   createBatchUploadSession    POST   /batches/{id}/upload-session
+ *   completeBatchUpload         POST   /batches/{id}/upload-complete
+ *   uploadBatchFile             the whole file upload (session, part PUTs, completion)
+ *   setBatchColumnMapping       POST   /batches/{id}/column-mapping
+ *   getBatchValidation          GET    /batches/{id}/validation
+ *   getBatchEstimate            GET    /batches/{id}/estimate
+ *   submitBatch                 POST   /batches/{id}/submit
+ *   cancelBatch                 POST   /batches/{id}/cancel
+ *   listBatches                 GET    /batches                           → SanctionPage
+ *   getBatch                    GET    /batches/{id}
+ *   listBatchResults            GET    /batches/{id}/results              → SanctionPage
+ *   getBatchResultRow           GET    /batches/{id}/results/{rowNo}
+ *   getBatchReportUrl           GET    /batches/{id}/reports/{format}
+ *   eraseBatch                  DELETE /batches/{id}
+ *   getBatchErasureCertificate  GET    /batches/{id}/erasure-certificate
+ *
+ * `$actorId` of a bulk screening write is sent as `X-Actor-Id`: the person
+ * in your organization acting (required with an API key; 1–64 characters of
+ * letters, digits and `. _ @ + -`). Heavy writes may answer 503
+ * `sanction.batch.capacity_busy`; {@see ApiException::getRetryAfter()} holds
+ * the seconds to wait.
  *
  * The analyst, deny-list write and source-sync methods at the end of this
  * class call operator routes. They need `sanction:adjudicate`,
@@ -59,17 +95,32 @@ final class SanctionClient
 
     private SanctionInvoker $invoker;
 
-    public function __construct(ApiClient $api)
+    /** Transport for the batch file part PUTs to the storage host only; gateway calls go through ApiClient. */
+    private HttpClientInterface $storage;
+
+    private float $storageTimeout;
+
+    /**
+     * @param HttpClientInterface|null $storage        Transport for the batch file part PUTs to the storage
+     *                                                 host (LunixiClient passes its own transport). Defaults to cURL.
+     * @param float                    $storageTimeout Seconds allowed for each PUT.
+     */
+    public function __construct(ApiClient $api, ?HttpClientInterface $storage = null, float $storageTimeout = 30.0)
     {
         $this->api = $api;
         $this->invoker = new SanctionInvoker($api);
+        $this->storage = $storage ?? new CurlHttpClient();
+        $this->storageTimeout = $storageTimeout;
     }
 
     // ── Screening ────────────────────────────────────────────────────────────
 
-    public function screenName(ScreenNameRequest $request): ScreenResult
+    /**
+     * @param string|null $idempotencyKey Sent as `Idempotency-Key` (8–120 printable characters); none when null.
+     */
+    public function screenName(ScreenNameRequest $request, ?string $idempotencyKey = null): ScreenResult
     {
-        return new ScreenResult($this->invoker->call('screenName', [], $request->toArray()));
+        return new ScreenResult($this->invoker->call('screenName', [], $request->toArray(), null, self::screeningKey($idempotencyKey)));
     }
 
     /**
@@ -78,11 +129,31 @@ final class SanctionClient
      *
      * @param array{mode?:string, customerReference?:string} $opts mode: {@see WalletScreenMode}
      */
-    public function screenWallet(string $walletAddress, string $chain = '', array $opts = []): WalletScreenResult
+    public function screenWallet(string $walletAddress, string $chain = '', array $opts = [], ?string $idempotencyKey = null): WalletScreenResult
     {
         $body = array_merge(['walletAddress' => $walletAddress, 'chain' => $chain === '' ? null : $chain], $opts);
 
-        return new WalletScreenResult($this->invoker->call('screenWallet', [], $body));
+        return new WalletScreenResult($this->invoker->call('screenWallet', [], $body, null, self::screeningKey($idempotencyKey)));
+    }
+
+    /**
+     * Screens a website or host against the websites of the active list
+     * publication (e.g. the SPK access-ban decisions). The host is compared in
+     * canonical form: a hit is the listed host itself (EXACT_HOST) or a
+     * subdomain of it (PARENT_DOMAIN). The decision is `review` or `allow`,
+     * never a block.
+     *
+     * `$idempotencyKey` (8–120 printable characters) is sent as the
+     * `Idempotency-Key` header; none is sent when null.
+     *
+     * @param string $website A URL or a host, at most 2048 characters.
+     * @param array{customerReference?:string} $opts
+     */
+    public function screenWebsite(string $website, array $opts = [], ?string $idempotencyKey = null): WebsiteScreenResult
+    {
+        $body = array_merge(['website' => $website], $opts);
+
+        return new WebsiteScreenResult($this->invoker->call('screenWebsite', [], $body, null, self::screeningKey($idempotencyKey)));
     }
 
     /**
@@ -92,11 +163,11 @@ final class SanctionClient
      *
      * @param array{providerCode?:string, productChannel?:string, customerReference?:string} $opts
      */
-    public function screenAccount(string $accountValue, string $accountScheme, array $opts = []): ScreenOutcome
+    public function screenAccount(string $accountValue, string $accountScheme, array $opts = [], ?string $idempotencyKey = null): ScreenOutcome
     {
         $body = array_merge(['accountValue' => $accountValue, 'accountScheme' => $accountScheme], $opts);
 
-        return new ScreenOutcome($this->invoker->call('screenAccount', [], $body));
+        return new ScreenOutcome($this->invoker->call('screenAccount', [], $body, null, self::screeningKey($idempotencyKey)));
     }
 
     /**
@@ -108,9 +179,9 @@ final class SanctionClient
      *   dateOfBirth, nationalId), accounts[] (accountType, value, role, providerCode, chain),
      *   metadataJson
      */
-    public function screenTransaction(array $request): ScreenOutcome
+    public function screenTransaction(array $request, ?string $idempotencyKey = null): ScreenOutcome
     {
-        return new ScreenOutcome($this->invoker->call('screenTransaction', [], $request));
+        return new ScreenOutcome($this->invoker->call('screenTransaction', [], $request, null, self::screeningKey($idempotencyKey)));
     }
 
     /**
@@ -132,9 +203,20 @@ final class SanctionClient
      * @param array<string,mixed> $request entityName, tckn, vkn, entityType, onlyActive,
      *   limit, customerReference, productChannel
      */
-    public function screenPublicProcurementBan(array $request): ProcurementBanScreenResult
+    public function screenPublicProcurementBan(array $request, ?string $idempotencyKey = null): ProcurementBanScreenResult
     {
-        return new ProcurementBanScreenResult($this->invoker->call('screenPublicProcurementBan', [], $request));
+        return new ProcurementBanScreenResult($this->invoker->call('screenPublicProcurementBan', [], $request, null, self::screeningKey($idempotencyKey)));
+    }
+
+    /**
+     * The optional `Idempotency-Key` of a screening (name, wallet, website,
+     * account, public procurement ban), checked by the invoker (8–120).
+     *
+     * @return array<string,string>
+     */
+    private static function screeningKey(?string $idempotencyKey): array
+    {
+        return $idempotencyKey === null ? [] : ['screeningKey' => $idempotencyKey];
     }
 
     /**
@@ -424,6 +506,336 @@ final class SanctionClient
         $response = $this->api->request('POST', self::BASE . '/blacklist', $body);
 
         return SanctionValues::string(Envelope::data($response), 'entityId');
+    }
+
+    // ── Bulk screening ───────────────────────────────────────────────────────
+
+    /**
+     * The lists a bulk screening job can cover: `['lists' => [[listId,
+     * listName, authority, country, riskDomain, defaultGroup, inDefaultScope], …]]`.
+     *
+     * @return array<string,mixed>
+     */
+    public function listCatalog(?string $riskDomain = null): array
+    {
+        return Envelope::data($this->invoker->call('listCatalog', [], null, ['riskDomain' => $riskDomain]));
+    }
+
+    /**
+     * Creates a job (`DRAFT`). `retentionDays` is 1–90 (default 30);
+     * `listScope` is `['riskDomain' => 'sanctions']` or `['listIds' => […]]`,
+     * with `excludeListIds`; `headlineGroups` are `[[id, labelTr, labelEn, listIds], …]`.
+     *
+     * `$idempotencyKey` (8–160 printable characters) makes a retry return the
+     * same job; reuse it when you retry the same creation. When null the SDK
+     * sends a random key, so its own retries cannot open a second job. One
+     * merchant has at most one active job (409 `sanction.batch.active_exists`).
+     *
+     * @param array{name:string, retentionDays?:int, defaultSubjectType?:string, listScope?:array<string,mixed>, headlineGroups?:array<int,array<string,mixed>>} $request
+     * @return array<string,mixed> `['batch' => […]]`
+     */
+    public function createBatch(array $request, string $actorId, ?string $idempotencyKey = null): array
+    {
+        $key = $idempotencyKey ?? 'sanction-batch-' . bin2hex(random_bytes(16));
+
+        return Envelope::data($this->invoker->call('createBatch', [], $request, null, ['actorId' => $actorId, 'idempotencyKey' => $key]));
+    }
+
+    /**
+     * Adds API rows to a `DRAFT` job: `$chunkNo` 0–99 and at most 5000 rows
+     * per chunk, each `[name, subjectType?, dateOfBirth?, country?,
+     * identifiers?: [[type, value]], customerReference?]` (a row without
+     * `subjectType` takes the job's `defaultSubjectType`). Sending the same
+     * chunk again with the same rows changes nothing; different rows under a
+     * sent `$chunkNo` are 409 `sanction.batch.chunk_conflict`.
+     *
+     * @param array<int,array<string,mixed>> $rows
+     * @return array<string,mixed> `['accepted' => int, 'rowCount' => int]`
+     */
+    public function appendBatchRows(string $batchId, int $chunkNo, array $rows, string $actorId): array
+    {
+        return Envelope::data($this->invoker->call(
+            'appendBatchRows',
+            ['batchId' => $batchId],
+            ['chunkNo' => $chunkNo, 'rows' => $rows],
+            null,
+            ['actorId' => $actorId]
+        ));
+    }
+
+    /**
+     * File upload, step 1, for a `.csv` or `.xlsx` file of at most 200 MB
+     * (`$sha256` in hex). Returns `uploadId, partSize, expiresAt, parts[[partNo,
+     * url, bytes, expiresAt]]`; PUT each part's `bytes` to its `url` (the
+     * storage host, not the gateway: no access token) and keep each answer's
+     * `ETag`. {@see uploadBatchFile()} runs the whole upload.
+     *
+     * @return array<string,mixed>
+     */
+    public function createBatchUploadSession(string $batchId, string $fileName, string $contentType, int $bytes, string $sha256, string $actorId): array
+    {
+        return Envelope::data($this->invoker->call(
+            'createBatchUploadSession',
+            ['batchId' => $batchId],
+            ['fileName' => $fileName, 'contentType' => $contentType, 'bytes' => $bytes, 'sha256' => $sha256],
+            null,
+            ['actorId' => $actorId]
+        ));
+    }
+
+    /**
+     * File upload, last step. The stored file must have the declared size and
+     * sha256. Returns `batch, columns, suggestedMapping, unmappedColumns,
+     * warnings`; confirm the mapping with {@see setBatchColumnMapping()}.
+     *
+     * @param array<int,array{partNo:int, etag:string}> $parts
+     * @return array<string,mixed>
+     */
+    public function completeBatchUpload(string $batchId, string $uploadId, array $parts, string $actorId): array
+    {
+        return Envelope::data($this->invoker->call(
+            'completeBatchUpload',
+            ['batchId' => $batchId],
+            ['uploadId' => $uploadId, 'parts' => $parts],
+            null,
+            ['actorId' => $actorId]
+        ));
+    }
+
+    /**
+     * Uploads a `.csv` or `.xlsx` file in one call: computes its sha256, opens
+     * the upload session, PUTs every part to its signed URL and completes the
+     * upload. `$fileName` defaults to the path's base name and its extension
+     * decides how the file is read; `$contentType` defaults from the
+     * extension. Returns what {@see completeBatchUpload()} returns.
+     *
+     * The PUTs go straight to the storage host with only the body and its
+     * Content-Length; the access token never goes there. A failed PUT is not
+     * retried: it throws an ApiException carrying the storage host's HTTP
+     * status (and its error code, e.g. `AccessDenied` once the URLs expired).
+     * Call uploadBatchFile() again: a new session replaces the open one.
+     *
+     * @return array<string,mixed>
+     * @throws ConfigurationException when the file cannot be read or is not .csv/.xlsx.
+     * @throws ApiException
+     */
+    public function uploadBatchFile(string $batchId, string $path, string $actorId, ?string $fileName = null, ?string $contentType = null): array
+    {
+        $actor = SanctionInvoker::actorId($actorId);
+        $file = SanctionBatchUpload::declaration($path, $fileName, $contentType);
+        $session = $this->createBatchUploadSession($batchId, $file['fileName'], $file['contentType'], $file['bytes'], $file['sha256'], $actor);
+        $parts = SanctionBatchUpload::parts($session, $file['bytes']);
+
+        $handle = fopen($path, 'rb');
+        if ($handle === false) {
+            throw new ConfigurationException(sprintf('The batch file %s cannot be read.', json_encode($path)));
+        }
+        try {
+            $uploaded = [];
+            $offset = 0;
+            foreach ($parts as $part) {
+                $body = SanctionBatchUpload::read($handle, $offset, $part['bytes']);
+                $uploaded[] = ['partNo' => $part['partNo'], 'etag' => SanctionBatchUpload::put($this->storage, $this->storageTimeout, $part, $body)];
+                $offset += $part['bytes'];
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        return $this->completeBatchUpload($batchId, (string) $session['uploadId'], $uploaded, $actor);
+    }
+
+    /**
+     * Confirms which file column is which field: `['<column header>' =>
+     * '<field>']`. Fields ({@see BatchMappingField}): `name` (required),
+     * `subjectType`, `dateOfBirth`, `country`, `tckn`, `vkn`, `passport`,
+     * `customerReference` and at most four `identifier:<type>`. Returns
+     * `['batch' => …]` (`VALIDATING`); the file is then validated in the background.
+     *
+     * @param array<string,string> $mapping
+     * @return array<string,mixed>
+     */
+    public function setBatchColumnMapping(string $batchId, array $mapping, string $actorId, ?string $defaultSubjectType = null): array
+    {
+        if ($mapping === []) {
+            throw new ConfigurationException('setBatchColumnMapping requires mapping (at least the name column).');
+        }
+        foreach ($mapping as $field) {
+            if (!is_string($field) || $field === '') {
+                throw new ConfigurationException('setBatchColumnMapping mapping values must be field names.');
+            }
+        }
+
+        // Always a JSON object: PHP turns a numeric column header ("0", "12") into an integer
+        // key, and an array keyed 0..n would otherwise be encoded as a JSON list.
+        return Envelope::data($this->invoker->call(
+            'setBatchColumnMapping',
+            ['batchId' => $batchId],
+            ['mapping' => (object) $mapping, 'defaultSubjectType' => $defaultSubjectType],
+            null,
+            ['actorId' => $actorId]
+        ));
+    }
+
+    /**
+     * Validation summary: `status, counts, invalidByReason, samples` (at most
+     * 100, `rowNo` and `reason`, never a value).
+     *
+     * @return array<string,mixed>
+     */
+    public function getBatchValidation(string $batchId): array
+    {
+        return Envelope::data($this->invoker->call('getBatchValidation', ['batchId' => $batchId]));
+    }
+
+    /**
+     * What the job will cost: `estimateRows, estimateAmountMinor` (integer
+     * string in minor units), `unitFeeMinor, currency, pricingSource`
+     * ({@see BatchPricingSource}). Invalid rows are not billed.
+     *
+     * @return array<string,mixed>
+     */
+    public function getBatchEstimate(string $batchId): array
+    {
+        return Envelope::data($this->invoker->call('getBatchEstimate', ['batchId' => $batchId]));
+    }
+
+    /**
+     * Queues the job, confirming the estimate you showed: pass the
+     * `estimateAmountMinor` of {@see getBatchEstimate()}. A price or row count
+     * that changed since is 409 `sanction.batch.estimate_mismatch`: read the
+     * estimate again. Returns `['batch' => …]` (`QUEUED`).
+     *
+     * @return array<string,mixed>
+     */
+    public function submitBatch(string $batchId, string $estimateAmountMinor, string $actorId): array
+    {
+        if (preg_match('/^(0|[1-9][0-9]*)$/', $estimateAmountMinor) !== 1) {
+            throw new ConfigurationException('estimateAmountMinor must be the estimate\'s integer string in minor units (e.g. "15000").');
+        }
+
+        return Envelope::data($this->invoker->call(
+            'submitBatch',
+            ['batchId' => $batchId],
+            ['confirmEstimate' => true, 'estimateAmountMinor' => $estimateAmountMinor],
+            null,
+            ['actorId' => $actorId]
+        ));
+    }
+
+    /**
+     * Cancels the job. Rows screened before the cancellation stay billed.
+     *
+     * @return array<string,mixed> `['batch' => …, 'note' => …]`
+     */
+    public function cancelBatch(string $batchId, string $actorId, ?string $reason = null): array
+    {
+        return Envelope::data($this->invoker->call('cancelBatch', ['batchId' => $batchId], ['reason' => $reason], null, ['actorId' => $actorId]));
+    }
+
+    /**
+     * Your jobs, newest first. `status` ({@see BatchStatus}) is one value or a list.
+     *
+     * @param array{limit?:int, cursor?:string, status?:string|string[]} $filters
+     */
+    public function listBatches(array $filters = []): SanctionPage
+    {
+        return new SanctionPage($this->invoker->call('listBatches', [], null, $filters));
+    }
+
+    /**
+     * @param array{limit?:int, status?:string|string[]} $filters
+     * @return Generator<int,array<string,mixed>>
+     */
+    public function iterateBatches(array $filters = []): Generator
+    {
+        return SanctionPage::paginate(fn (array $page): SanctionPage => $this->listBatches($page), $filters);
+    }
+
+    /** @return array<string,mixed> `['batch' => …]` */
+    public function getBatch(string $batchId): array
+    {
+        return Envelope::data($this->invoker->call('getBatch', ['batchId' => $batchId]));
+    }
+
+    /**
+     * Result rows (without their hits). Filters: `decision` (`block`,
+     * `review`, `allow`; one or a list), `tier` (`HEADLINE`, `OTHER`), `group`
+     * (a headline group id), `listId`, `basis` (`LINKED`), `customerReference`,
+     * `status` (`SCREENED`, `INVALID`, `ERROR`; one or a list), `limit`, `cursor`.
+     *
+     * @param array<string,mixed> $filters
+     */
+    public function listBatchResults(string $batchId, array $filters = []): SanctionPage
+    {
+        return new SanctionPage($this->invoker->call('listBatchResults', ['batchId' => $batchId], null, $filters));
+    }
+
+    /**
+     * @param array<string,mixed> $filters
+     * @return Generator<int,array<string,mixed>>
+     */
+    public function iterateBatchResults(string $batchId, array $filters = []): Generator
+    {
+        return SanctionPage::paginate(fn (array $page): SanctionPage => $this->listBatchResults($batchId, $page), $filters);
+    }
+
+    /**
+     * One result row with its hits. `$rowNo` starts at 1. A row may carry
+     * `jurisdictionRisk`: its countries on the country risk lists, each
+     * `['field', 'country', 'listCode', 'listName', 'effect', 'listDate']`
+     * (absent on rows screened before the rule; `field` may be empty on older rows).
+     *
+     * @return array<string,mixed> `['row' => …]`
+     */
+    public function getBatchResultRow(string $batchId, int $rowNo): array
+    {
+        if ($rowNo < 1) {
+            throw new ConfigurationException("rowNo must be a positive integer; got {$rowNo}.");
+        }
+
+        return Envelope::data($this->invoker->call('getBatchResultRow', ['batchId' => $batchId, 'rowNo' => (string) $rowNo]));
+    }
+
+    /**
+     * A signed download URL for a report: `url, expiresAt, sha256, bytes,
+     * fileName`, valid for 300 seconds. `$format` is one of
+     * {@see BatchReportFormat}; `$lang` (`tr`, `en`) picks the language of
+     * `pdf`. Not ready yet: 409 `sanction.batch.report_not_ready`.
+     *
+     * @return array<string,mixed>
+     */
+    public function getBatchReportUrl(string $batchId, string $format, ?string $lang = null): array
+    {
+        if (!in_array($format, BatchReportFormat::ALL, true)) {
+            throw new ConfigurationException(sprintf('format must be one of %s; got %s.', implode(', ', BatchReportFormat::ALL), json_encode($format)));
+        }
+        if ($lang !== null && !in_array($lang, ['tr', 'en'], true)) {
+            throw new ConfigurationException(sprintf('lang must be one of tr, en; got %s.', json_encode($lang)));
+        }
+
+        return Envelope::data($this->invoker->call('getBatchReportUrl', ['batchId' => $batchId, 'format' => $format], null, ['lang' => $lang]));
+    }
+
+    /**
+     * Erases the job's rows, results and reports now (otherwise they are
+     * erased when `retentionDays` runs out).
+     *
+     * @return array<string,mixed> `['certificate' => …]`, the erasure certificate.
+     */
+    public function eraseBatch(string $batchId, string $actorId, ?string $reason = null): array
+    {
+        return Envelope::data($this->invoker->call('eraseBatch', ['batchId' => $batchId], ['reason' => $reason], null, ['actorId' => $actorId]));
+    }
+
+    /**
+     * The erasure certificate of an erased job (with `pdfUrl`).
+     *
+     * @return array<string,mixed> `['certificate' => …]`
+     */
+    public function getBatchErasureCertificate(string $batchId): array
+    {
+        return Envelope::data($this->invoker->call('getBatchErasureCertificate', ['batchId' => $batchId]));
     }
 
     // ── Analyst workbench (operator routes) ──────────────────────────────────
