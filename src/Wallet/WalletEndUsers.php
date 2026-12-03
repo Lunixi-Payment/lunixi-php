@@ -7,6 +7,8 @@ namespace Lunixi\Sdk\Wallet;
 use Generator;
 use Lunixi\Sdk\Exception\ApiException;
 use Lunixi\Sdk\Exception\ConfigurationException;
+use Lunixi\Sdk\Exception\WalletCustomerAttachUnconfirmedException;
+use Lunixi\Sdk\Exception\WalletCustomerContactException;
 use Lunixi\Sdk\Http\Envelope;
 
 /**
@@ -26,15 +28,65 @@ final class WalletEndUsers
     /**
      * Creates an end user and their default wallet.
      *
+     * With `customerContact: { email }` the customer's identity is prepared at
+     * the same time for merchant-vouched sessions ({@see WalletCustomerSessions}):
+     * the address the customer's codes go to is pinned here and cannot be
+     * changed server to server later. It needs `externalCustomerId` and
+     * `accountType` PERSONAL. The answer then also carries `customerContact`
+     * (`emailMasked`, `phoneMasked`, `phoneVerified`) and `enrollment`
+     * (`status` CREATED | ALREADY_ENROLLED | LINKED_EXISTING, `identityStatus`
+     * PENDING_ACTIVATION | ACTIVE, `attachStatus` ATTACHED | ALREADY_ATTACHED).
+     * Replays with the same Idempotency-Key are safe; send the phone in E.164
+     * (`+90…`): the wallet hashes digits, so `0532…` and `+90532…` differ.
+     *
      * @param array<string,mixed> $request programId, accountType (WalletAccountType), phone; optional
-     *   externalCustomerId, kycRef, kycLevelCache, displayName, corporateAccountId, defaultCurrency.
+     *   externalCustomerId, kycRef, kycLevelCache, displayName, corporateAccountId, defaultCurrency,
+     *   customerContact ({email}).
      * @return array<string,mixed>
      * @throws ConfigurationException
+     * @throws WalletCustomerContactException 409 `WALLET_CUSTOMER_CONTACT_PINNED` | `_CONFLICT`,
+     *   `WALLET_ENDUSER_ATTACH_MISMATCH`, `WALLET_ENDUSER_EXISTS`.
+     * @throws WalletCustomerAttachUnconfirmedException 503: send again with the same Idempotency-Key.
      * @throws ApiException
      */
     public function create(array $request, string $idempotencyKey): array
     {
-        return Envelope::data($this->invoker->call('createEndUser', [], $request, $idempotencyKey));
+        if (array_key_exists('customerContact', $request) && $request['customerContact'] !== null) {
+            self::checkCustomerContact($request);
+        }
+
+        try {
+            return Envelope::data($this->invoker->call('createEndUser', [], $request, $idempotencyKey));
+        } catch (ApiException $error) {
+            throw WalletCustomerErrors::map($error);
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $request
+     * @throws ConfigurationException
+     */
+    private static function checkCustomerContact(array $request): void
+    {
+        $contact = $request['customerContact'];
+        if (!is_array($contact)) {
+            throw new ConfigurationException('customerContact must be an object with email.');
+        }
+        $unknown = array_diff(array_keys($contact), WalletRoutes::CUSTOMER_CONTACT_FIELDS);
+        if ($unknown !== []) {
+            throw new ConfigurationException('customerContact does not accept ' . implode(', ', $unknown) . '.');
+        }
+        $email = $contact['email'] ?? null;
+        if (!is_string($email) || strlen(trim($email)) > 160 || filter_var(trim($email), FILTER_VALIDATE_EMAIL) === false) {
+            throw new ConfigurationException('customerContact.email must be an e-mail address (at most 160 characters).');
+        }
+        $external = $request['externalCustomerId'] ?? null;
+        if (!is_string($external) || trim($external) === '') {
+            throw new ConfigurationException('customerContact requires externalCustomerId.');
+        }
+        if (($request['accountType'] ?? null) !== WalletAccountType::PERSONAL) {
+            throw new ConfigurationException('customerContact requires accountType PERSONAL.');
+        }
     }
 
     /**

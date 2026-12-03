@@ -22,6 +22,11 @@ use Lunixi\Sdk\Http\HttpResponse;
  *   - network / 5xx  → retry ONLY when the call is idempotent (GET/HEAD, or an Idempotency-Key is set).
  *   - 4xx            → never retried; thrown as ApiException with the gateway error code.
  *   - `retry: false` → sent once (no network / 5xx retry) for callers that run their own attempt loop.
+ *   - `reauth: false` → a 401 is thrown as is (no re-auth, no second send): for calls whose 401 is
+ *     about someone else's credentials (a wallet customer's password, code or session), where a
+ *     second send would count as a second failed attempt.
+ *   - `bearer`        → that token is sent instead of the merchant token (a wallet customer session
+ *     bound to this key); implies `reauth: false`, since the merchant token is not what was refused.
  *
  * A body that cannot be JSON-encoded throws ConfigurationException before anything is sent.
  */
@@ -71,8 +76,10 @@ final class ApiClient
      * @param string                              $path    Path beginning with "/" (signed verbatim as the canonical URL).
      * @param array<string,mixed>|\stdClass|null  $body    JSON body for the request, or null. An empty
      *   `\stdClass` sends `{}` (an empty PHP array would encode as `[]`).
-     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, actorId?:string} $options
+     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, reauth?:bool, bearer?:string, endUserIp?:string, actorId?:string} $options
      *   `retry` (default true): false sends the request once — no network / 5xx retry (401 re-auth still applies).
+     *   `reauth` (default true): false throws a 401 as is. `bearer`: a token sent instead of the merchant token.
+     *   `endUserIp`: the end user's IP as `X-Lunixi-End-User-Ip` (a signal only; an invalid IP is not sent).
      * @return array<string,mixed> Decoded JSON response.
      * @throws ApiException
      */
@@ -104,7 +111,7 @@ final class ApiClient
      * `accept` overrides the Accept header (default: the image types; it is not
      * part of the signature).
      *
-     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, accept?:string} $options
+     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, accept?:string, reauth?:bool, bearer?:string} $options
      * @throws ApiException
      */
     public function requestBinary(string $method, string $path, array $options = []): HttpResponse
@@ -121,7 +128,7 @@ final class ApiClient
      * tell an empty or non-JSON 2xx body apart from a JSON one.
      *
      * @param array<string,mixed>|\stdClass|null $body
-     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, actorId?:string} $options
+     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, reauth?:bool, bearer?:string, endUserIp?:string, actorId?:string} $options
      * @throws ApiException
      */
     public function requestRaw(string $method, string $path, $body = null, array $options = []): HttpResponse
@@ -135,7 +142,7 @@ final class ApiClient
 
     /**
      * @param array<string,mixed>|\stdClass|null $body
-     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, actorId?:string} $options
+     * @param array{stepUp?:bool, idempotencyKey?:string|null, query?:array<string,scalar>, retry?:bool, reauth?:bool, bearer?:string, endUserIp?:string, actorId?:string} $options
      * @throws ApiException
      */
     private function send(string $method, string $path, $body, array $options, string $accept): HttpResponse
@@ -143,6 +150,15 @@ final class ApiClient
         $method = strtoupper($method);
         $stepUp = (bool) ($options['stepUp'] ?? false);
         $idempotencyKey = $options['idempotencyKey'] ?? null;
+        $bearer = null;
+        if (array_key_exists('bearer', $options)) {
+            $bearer = is_string($options['bearer']) ? trim($options['bearer']) : '';
+            if ($bearer === '' || preg_match('/[\x00-\x20\x7F]/', $bearer) === 1) {
+                throw new ConfigurationException('The bearer token must be a non-empty token without spaces or control characters.');
+            }
+        }
+        // A 401 on a customer's token or credentials is theirs, not the merchant's: never re-authenticated.
+        $reauth = $bearer === null && ($options['reauth'] ?? true) !== false;
 
         $signedPath = $path;
         if (!empty($options['query'])) {
@@ -163,7 +179,11 @@ final class ApiClient
         $reAuthed = false;
 
         for ($attempt = 1; ; $attempt++) {
-            $headers = $this->buildHeaders($method, $signedPath, $rawBody, $stepUp, $idempotencyKey, $accept);
+            $headers = $this->buildHeaders($method, $signedPath, $rawBody, $stepUp, $idempotencyKey, $accept, $bearer);
+            $endUserIp = $options['endUserIp'] ?? null;
+            if (is_string($endUserIp) && filter_var($endUserIp, FILTER_VALIDATE_IP) !== false) {
+                $headers['X-Lunixi-End-User-Ip'] = $endUserIp;
+            }
             // Analyst identity on endpoints that record a person's action (sent only
             // when the caller passes it; validated by the operation that needs it).
             if (isset($options['actorId']) && is_string($options['actorId']) && $options['actorId'] !== '') {
@@ -185,7 +205,7 @@ final class ApiClient
             }
 
             // 401 → token likely expired/rotated; re-auth once (no mutation happened).
-            if ($response->statusCode() === 401 && !$reAuthed) {
+            if ($response->statusCode() === 401 && $reauth && !$reAuthed) {
                 $this->tokens->invalidate();
                 $reAuthed = true;
                 continue;
@@ -210,12 +230,13 @@ final class ApiClient
         ?string $rawBody,
         bool $stepUp,
         ?string $idempotencyKey,
-        string $accept
+        string $accept,
+        ?string $bearer = null
     ): array {
         $headers = [
             'Accept' => $accept,
             'User-Agent' => $this->config->userAgent(),
-            'Authorization' => 'Bearer ' . $this->tokens->getToken(),
+            'Authorization' => 'Bearer ' . ($bearer ?? $this->tokens->getToken()),
         ];
 
         if ($rawBody !== null) {

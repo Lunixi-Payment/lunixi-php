@@ -23,6 +23,7 @@ use Lunixi\Sdk\Wallet\WalletBulkTargetType;
 use Lunixi\Sdk\Wallet\WalletClient;
 use Lunixi\Sdk\Wallet\WalletCorporate;
 use Lunixi\Sdk\Wallet\WalletCorporateAccountStatus;
+use Lunixi\Sdk\Wallet\WalletCustomerSessions;
 use Lunixi\Sdk\Wallet\WalletDeposits;
 use Lunixi\Sdk\Wallet\WalletEndUsers;
 use Lunixi\Sdk\Wallet\WalletEndUserStatus;
@@ -59,6 +60,7 @@ final class WalletClientTest extends TestCase
     private const QR = '10000000-0000-4000-8000-000000000007';
     private const BATCH = '10000000-0000-4000-8000-000000000008';
     private const BUSINESS = '10000000-0000-4000-8000-000000000009';
+    private const CHALLENGE = '10000000-0000-4000-8000-00000000000a';
 
     /** The sub-clients reachable from WalletClient, by property name. */
     private const SUB_CLIENTS = [
@@ -75,6 +77,7 @@ final class WalletClientTest extends TestCase
         'payments' => WalletPayments::class,
         'qr' => WalletQr::class,
         'bulkPayouts' => WalletBulkPayouts::class,
+        'customerSessions' => WalletCustomerSessions::class,
     ];
 
     /** Raw 32-byte Ed25519 public key of the client under test. */
@@ -138,6 +141,15 @@ final class WalletClientTest extends TestCase
         ], $overrides);
     }
 
+    /**
+     * @param array<string,string> $extra
+     * @return array<string,string>
+     */
+    private static function customerTarget(array $extra = []): array
+    {
+        return array_merge(['programId' => self::PROGRAM, 'externalCustomerId' => 'wp:site:42', 'clientInstanceId' => 'wp-site-0123456789'], $extra);
+    }
+
     /** @return array<string,string> */
     private static function completion(): array
     {
@@ -157,7 +169,7 @@ final class WalletClientTest extends TestCase
             'WalletPrograms::listMine' => static fn () => $w->programs->listMine(),
             'WalletPrograms::setCollectionAnchor' => static fn () => $w->programs->setCollectionAnchor(self::PROGRAM, ['collectionEndUserId' => self::END_USER, 'expectedVersion' => 3]),
 
-            'WalletEndUsers::create' => static fn () => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => WalletAccountType::PERSONAL, 'phone' => '+905350000000', 'externalCustomerId' => 'cust-1'], 'eu-create-cust-1'),
+            'WalletEndUsers::create' => static fn () => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => WalletAccountType::PERSONAL, 'phone' => '+905350000000', 'externalCustomerId' => 'cust-1', 'customerContact' => ['email' => 'ada@example.com']], 'eu-create-cust-1'),
             'WalletEndUsers::list' => static fn () => $w->endUsers->list(['programId' => self::PROGRAM, 'limit' => 20]),
             'WalletEndUsers::iterate' => static fn () => iterator_to_array($w->endUsers->iterate(['status' => 'ACTIVE'])),
             'WalletEndUsers::get' => static fn () => $w->endUsers->get(self::END_USER),
@@ -229,6 +241,12 @@ final class WalletClientTest extends TestCase
             'WalletBulkPayouts::reject' => static fn () => $w->bulkPayouts->reject(self::BATCH, ['reason' => 'wrong amounts']),
             'WalletBulkPayouts::process' => static fn () => $w->bulkPayouts->process(self::BATCH),
             'WalletBulkPayouts::retryFailed' => static fn () => $w->bulkPayouts->retryFailed(self::BATCH),
+
+            'WalletCustomerSessions::start' => static fn () => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store: shop.example', 'locale' => 'tr']), 'cs-start-1'),
+            'WalletCustomerSessions::resend' => static fn () => $w->customerSessions->resend(self::customerTarget(['challengeId' => self::CHALLENGE])),
+            'WalletCustomerSessions::complete' => static fn () => $w->customerSessions->complete(self::customerTarget(['challengeId' => self::CHALLENGE, 'code' => '123456', 'newPassword' => 'a-good-wallet-pass'])),
+            'WalletCustomerSessions::refresh' => static fn () => $w->customerSessions->refresh('at_custr_refresh1'),
+            'WalletCustomerSessions::revoke' => static fn () => $w->customerSessions->revoke(self::customerTarget(), 'USER_DELETED'),
         ];
     }
 
@@ -330,7 +348,7 @@ final class WalletClientTest extends TestCase
         }
     }
 
-    /** Lock: the routes the methods actually hit are exactly the route table — all 60 of them. */
+    /** Lock: the routes the methods actually hit are exactly the route table — all 65 of them. */
     public function testTheMethodsHitEveryRouteOfTheTable(): void
     {
         $hit = array_values(array_unique(array_column($this->runAll(), 'route')));
@@ -338,7 +356,7 @@ final class WalletClientTest extends TestCase
         sort($hit);
         sort($table);
 
-        $this->assertCount(60, $table);
+        $this->assertCount(65, $table);
         $this->assertSame($table, $hit);
     }
 
@@ -419,6 +437,23 @@ final class WalletClientTest extends TestCase
             'unknown QR image option' => [static fn (WalletClient $w) => $w->qr->image(self::QR, ['size' => 512])],
             'non-boolean approve' => [static fn (WalletClient $w) => $w->bulkPayouts->approve(self::BATCH, ['approve' => 'yes'])],
             'unknown option on freeze' => [static fn (WalletClient $w) => $w->endUsers->freeze(self::END_USER, ['note' => 'x'], 'eu-freeze-1')],
+            'customerContact without externalCustomerId' => [static fn (WalletClient $w) => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'PERSONAL', 'phone' => '+905350000000', 'customerContact' => ['email' => 'a@example.com']], 'eu-1')],
+            'customerContact on a business account' => [static fn (WalletClient $w) => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'BUSINESS', 'phone' => '+905350000000', 'externalCustomerId' => 'c-1', 'customerContact' => ['email' => 'a@example.com']], 'eu-1')],
+            'customerContact with a phone' => [static fn (WalletClient $w) => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'PERSONAL', 'phone' => '+905350000000', 'externalCustomerId' => 'c-1', 'customerContact' => ['email' => 'a@example.com', 'phone' => '+905350000000']], 'eu-1')],
+            'customerContact with a bad e-mail' => [static fn (WalletClient $w) => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'PERSONAL', 'phone' => '+905350000000', 'externalCustomerId' => 'c-1', 'customerContact' => ['email' => 'not-an-email']], 'eu-1')],
+            'customer session start with a channel' => [static fn (WalletClient $w) => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store', 'locale' => 'tr', 'otpChannel' => 'SMS']), 'cs-1')],
+            'customer session start with an end user id' => [static fn (WalletClient $w) => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store', 'locale' => 'tr', 'endUserId' => self::END_USER]), 'cs-1')],
+            'customer session start without a key' => [static fn (WalletClient $w) => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store', 'locale' => 'tr']), '')],
+            'short clientInstanceId' => [static fn (WalletClient $w) => $w->customerSessions->start(self::customerTarget(['clientInstanceId' => 'wp-1', 'clientLabel' => 'Store', 'locale' => 'tr']), 'cs-1')],
+            'clientLabel with markup' => [static fn (WalletClient $w) => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store <b>', 'locale' => 'tr']), 'cs-1')],
+            'clientLabel starting with a symbol' => [static fn (WalletClient $w) => $w->customerSessions->start(self::customerTarget(['clientLabel' => '-Store', 'locale' => 'tr']), 'cs-1')],
+            'locale not a tag' => [static fn (WalletClient $w) => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store', 'locale' => 'Turkish']), 'cs-1')],
+            'resend without a challenge' => [static fn (WalletClient $w) => $w->customerSessions->resend(self::customerTarget())],
+            'complete with letters in the code' => [static fn (WalletClient $w) => $w->customerSessions->complete(self::customerTarget(['challengeId' => self::CHALLENGE, 'code' => '12ab56']))],
+            'complete with a short password' => [static fn (WalletClient $w) => $w->customerSessions->complete(self::customerTarget(['challengeId' => self::CHALLENGE, 'code' => '123456', 'newPassword' => 'short']))],
+            'refresh with an access token' => [static fn (WalletClient $w) => $w->customerSessions->refresh('at_cust_access')],
+            'revoke with an unknown reason' => [static fn (WalletClient $w) => $w->customerSessions->revoke(self::customerTarget(), 'LOGOUT')],
+            'revoke without the installation' => [static fn (WalletClient $w) => $w->customerSessions->revoke(['programId' => self::PROGRAM, 'externalCustomerId' => 'wp:site:42'])],
         ];
     }
 

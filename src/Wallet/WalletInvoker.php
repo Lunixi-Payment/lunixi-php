@@ -40,6 +40,8 @@ final class WalletInvoker
      * @param array<string,string>     $pathParams     Values of the `:name` segments of the path.
      * @param array<string,mixed>|null $body           Body fields; null values are dropped.
      * @param array<string,mixed>|null $query          Query filters; null and empty values are dropped.
+     * @param array{endUserIp?:string|null} $transport  Per-call transport extras: `endUserIp` is sent as
+     *   `X-Lunixi-End-User-Ip` (a signal only) on routes that read it.
      * @return array<string,mixed>
      * @throws ConfigurationException before sending, when the call does not fit the route.
      * @throws ApiException
@@ -49,10 +51,18 @@ final class WalletInvoker
         array $pathParams = [],
         ?array $body = null,
         ?string $idempotencyKey = null,
-        ?array $query = null
+        ?array $query = null,
+        array $transport = []
     ): array {
         $route = self::route($routeName, false);
         [$path, $payload, $options] = self::prepare($routeName, $route, $pathParams, $body, $idempotencyKey, $query);
+        $endUserIp = $transport['endUserIp'] ?? null;
+        if (is_string($endUserIp) && $endUserIp !== '') {
+            if (filter_var($endUserIp, FILTER_VALIDATE_IP) === false) {
+                throw new ConfigurationException('endUserIp must be an IPv4 or IPv6 address.');
+            }
+            $options['endUserIp'] = $endUserIp;
+        }
 
         return $this->api->request($route['method'], $path, $payload, $options);
     }
@@ -95,7 +105,7 @@ final class WalletInvoker
     }
 
     /**
-     * @return array{method:string,path:string,idempotencyKey:bool,required?:string[],optional?:string[],query?:string[],binary?:bool}
+     * @return array{method:string,path:string,idempotencyKey:bool,required?:string[],optional?:string[],query?:string[],requiredQuery?:string[],binary?:bool,customerCredential?:bool}
      */
     private static function route(string $routeName, bool $binary): array
     {
@@ -113,11 +123,11 @@ final class WalletInvoker
     }
 
     /**
-     * @param array{method:string,path:string,idempotencyKey:bool,required?:string[],optional?:string[],query?:string[]} $route
+     * @param array{method:string,path:string,idempotencyKey:bool,required?:string[],optional?:string[],query?:string[],requiredQuery?:string[],customerCredential?:bool} $route
      * @param array<string,string>     $pathParams
      * @param array<string,mixed>|null $body
      * @param array<string,mixed>|null $query
-     * @return array{0:string, 1:array<string,mixed>|null, 2:array{stepUp:bool, idempotencyKey?:string, query?:array<string,scalar>}}
+     * @return array{0:string, 1:array<string,mixed>|null, 2:array{stepUp:bool, idempotencyKey?:string, query?:array<string,scalar>, retry?:bool, reauth?:bool}}
      */
     private static function prepare(
         string $routeName,
@@ -131,8 +141,19 @@ final class WalletInvoker
         $payload = $body === null ? null : self::checkBody($routeName, $route, $body);
 
         $options = ['stepUp' => true];
-        if ($query !== null) {
-            $picked = self::pickQuery($routeName, $route['query'] ?? [], $query);
+        if ($route['customerCredential'] ?? false) {
+            // The answer is about a customer's code, password or session: a 401 is
+            // theirs (no merchant re-auth) and nothing is sent twice (a second
+            // attempt would burn a code try, or replay a one-time refresh token).
+            $options['retry'] = false;
+            $options['reauth'] = false;
+        }
+        if ($query !== null || isset($route['requiredQuery'])) {
+            $picked = self::pickQuery($routeName, $route['query'] ?? [], $query ?? []);
+            $missing = array_values(array_diff($route['requiredQuery'] ?? [], array_keys($picked)));
+            if ($missing !== []) {
+                throw new ConfigurationException("{$routeName} requires the query parameter(s) " . implode(', ', $missing) . '.');
+            }
             if ($picked !== []) {
                 $options['query'] = $picked;
             }

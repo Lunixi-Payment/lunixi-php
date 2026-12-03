@@ -34,7 +34,9 @@ use Lunixi\Sdk\Http\Envelope;
  *         to submit, approve, process and retry it; the approving key must
  *         differ from the key that created and submitted the batch
  *         (four-eyes);
- *       `wallet:enduser:kyc-override` for the KYC level PUT.
+ *       `wallet:enduser:kyc-override` for the KYC level PUT;
+ *       `wallet:customer-session:create` for merchant-vouched customer
+ *         sessions (`customerSessions`; it grants no money scope).
  *
  * Amounts are minor units as decimal strings (`"12550"` = 125.50 TRY); a
  * non-negative int is sent as its string, a float is refused. A call that
@@ -77,6 +79,13 @@ final class WalletClient
 
     public WalletBulkPayouts $bulkPayouts;
 
+    /**
+     * Merchant-vouched customer sessions (`wallet:customer-session:create`); the
+     * session then drives the customer's own portal API through
+     * {@see Portal\WalletPortalClient}.
+     */
+    public WalletCustomerSessions $customerSessions;
+
     private WalletInvoker $invoker;
 
     public function __construct(ApiClient $api)
@@ -95,6 +104,7 @@ final class WalletClient
         $this->payments = new WalletPayments($this->invoker);
         $this->qr = new WalletQr($this->invoker);
         $this->bulkPayouts = new WalletBulkPayouts($this->invoker);
+        $this->customerSessions = new WalletCustomerSessions($this->invoker);
     }
 
     /**

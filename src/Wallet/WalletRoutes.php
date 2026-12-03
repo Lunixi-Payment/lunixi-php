@@ -36,10 +36,40 @@ final class WalletRoutes
     public const AMOUNT_FIELDS = ['amount'];
 
     /** Body fields that are JSON objects even when empty (`{}`, never `[]`). */
-    public const OBJECT_FIELDS = ['metadata'];
+    public const OBJECT_FIELDS = ['metadata', 'customerContact'];
+
+    /** Fields of `customerContact` on `createEndUser` (the address the customer's codes go to). */
+    public const CUSTOMER_CONTACT_FIELDS = ['email'];
+
+    /** Reasons `revokeCustomerSession` accepts; `WALLET_DETACHED` is the gateway default. */
+    public const CUSTOMER_SESSION_REVOKE_REASONS = ['USER_DELETED', 'WALLET_DETACHED', 'CREDENTIALS_CHANGED'];
+
+    /** `clientInstanceId`: the integration installation (8-128 characters, starts with a letter or digit). */
+    public const CLIENT_INSTANCE_ID_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/D';
 
     /**
-     * @var array<string,array{method:string,path:string,idempotencyKey:bool,required?:string[],optional?:string[],query?:string[],binary?:bool}>
+     * `clientLabel`: device name shown to the customer, 2-64 characters, starts
+     * with a letter or digit, no `< > { } "`, no line break or control character.
+     */
+    public const CLIENT_LABEL_PATTERN = '/^[\p{L}\p{N}][^<>{}"\x00-\x1F\x7F]{1,63}$/uD';
+
+    /** `locale`: a language tag such as `tr` or `en-GB`. */
+    public const LOCALE_PATTERN = '/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/D';
+
+    /** A customer session code: 4-10 digits. */
+    public const CUSTOMER_CODE_PATTERN = '/^[0-9]{4,10}$/D';
+
+    /** Wallet password length the gateway accepts when it is set (`newPassword`). */
+    public const CUSTOMER_PASSWORD_MIN = 8;
+    public const CUSTOMER_PASSWORD_MAX = 256;
+
+    /**
+     * `customerCredential` marks the merchant-vouched customer session routes:
+     * their 401 is about the customer's code, password or session, so it is
+     * never answered with a merchant re-auth and nothing is sent twice.
+     * `requiredQuery` lists query parameters the route cannot be sent without.
+     *
+     * @var array<string,array{method:string,path:string,idempotencyKey:bool,required?:string[],optional?:string[],query?:string[],requiredQuery?:string[],binary?:bool,customerCredential?:bool}>
      */
     public const ROUTES = [
         'ping' => [
@@ -67,7 +97,49 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/end-users',
             'idempotencyKey' => true,
             'required' => ['programId', 'accountType', 'phone'],
-            'optional' => ['externalCustomerId', 'kycRef', 'kycLevelCache', 'displayName', 'corporateAccountId', 'defaultCurrency'],
+            'optional' => ['externalCustomerId', 'kycRef', 'kycLevelCache', 'displayName', 'corporateAccountId', 'defaultCurrency', 'customerContact'],
+        ],
+        // Merchant-vouched customer sessions (`wallet:customer-session:create`).
+        // No channel, identity or tenant field: the code goes to the contact
+        // pinned at end-user creation, over the platform's channel policy.
+        'startCustomerSession' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/customer-sessions',
+            'idempotencyKey' => true,
+            'required' => ['programId', 'externalCustomerId', 'clientInstanceId', 'clientLabel', 'locale'],
+            'optional' => ['password'],
+            'customerCredential' => true,
+        ],
+        'resendCustomerSessionCode' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/customer-sessions/resend',
+            'idempotencyKey' => false,
+            'required' => ['programId', 'externalCustomerId', 'clientInstanceId', 'challengeId'],
+            'optional' => ['locale'],
+            'customerCredential' => true,
+        ],
+        'completeCustomerSession' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/customer-sessions/complete',
+            'idempotencyKey' => false,
+            'required' => ['programId', 'externalCustomerId', 'clientInstanceId', 'challengeId', 'code'],
+            'optional' => ['newPassword', 'locale'],
+            'customerCredential' => true,
+        ],
+        'refreshCustomerSession' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/customer-sessions/refresh',
+            'idempotencyKey' => false,
+            'required' => ['refreshToken'],
+            'customerCredential' => true,
+        ],
+        'revokeCustomerSession' => [
+            'method' => 'DELETE',
+            'path' => '/api/v1/wallet/customer-sessions',
+            'idempotencyKey' => false,
+            'query' => ['programId', 'externalCustomerId', 'clientInstanceId', 'reason'],
+            'requiredQuery' => ['programId', 'externalCustomerId', 'clientInstanceId'],
+            'customerCredential' => true,
         ],
         'listEndUsers' => [
             'method' => 'GET',

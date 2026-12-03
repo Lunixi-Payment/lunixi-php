@@ -17,7 +17,9 @@ use Lunixi\Sdk\Http\Envelope;
  *   createIntent  POST /api/v1/payments/intents       (step-up)         → token + paymentId
  *   capture       POST /api/v1/payments/{id}/capture  (step-up, Idem-Key)
  *   refund        POST /api/v1/payments/{id}/refund   (step-up, Idem-Key)
- *   void          POST /api/v1/payments/{id}/void     (step-up, Idem-Key)
+ *   refundToWallet             POST /api/v1/payments/{id}/refund-to-wallet              (step-up, Idem-Key)
+ *   refundToWalletEligibility  POST /api/v1/payments/{id}/refund-to-wallet/eligibility  (step-up, read-only)
+ *   void         POST /api/v1/payments/{id}/void     (step-up, Idem-Key)
  *   get           GET  /api/v1/payments/{id}          (bearer)
  *   list          GET  /api/v1/payments               (bearer)
  *
@@ -72,6 +74,15 @@ final class PaymentClient
      * amount field of the intent, marketplace and direct/payment bodies (gateway answers these with 400 `payment.amount.field_removed`).
      */
     public const REMOVED_AMOUNT_FIELDS = ['price', 'paidPrice'];
+
+    /** Body members of refundToWallet() (gateway RefundToWalletDto). */
+    public const REFUND_TO_WALLET_FIELDS = ['amount', 'reason', 'programId', 'customerId'];
+
+    /** Body members of refundToWalletEligibility() (gateway RefundToWalletEligibilityDto). */
+    public const REFUND_TO_WALLET_ELIGIBILITY_FIELDS = ['customerId', 'programId'];
+
+    /** A payment paid with the wallet is refunded only in full (refund()/refundRemaining() answer this code). */
+    public const WALLET_PARTIAL_REFUND_UNSUPPORTED = 'payment.refund.wallet_partial_unsupported';
 
     private ApiClient $api;
 
@@ -180,6 +191,57 @@ final class PaymentClient
             $body['reason'] = $reason;
         }
         return $this->mutate($intentId, 'refund', $body, $idempotencyKey);
+    }
+
+    /**
+     * Refunds a captured LIVE payment to the buyer's wallet in your wallet
+     * program instead of the card (POST /payments/{id}/refund-to-wallet,
+     * permission `payment:refund-to-wallet`, step-up, Idempotency-Key required).
+     *
+     * `$request` takes only REFUND_TO_WALLET_FIELDS:
+     *   amount      positive minor-unit string; omit it to refund the remaining refundable amount
+     *   reason      text
+     *   programId   your wallet program (omit when you run a single program)
+     *   customerId  your own id of the buyer — a STRONG match inside the program.
+     *               Without it only the phone recorded on the order is tried (a
+     *               WEAK match), so send it whenever you know the customer.
+     *
+     * When no wallet user is found and none can be opened, Lunixi refunds to the
+     * card instead. Marketplace / split payments are refused. A payment that was
+     * PAID with the wallet is refunded with refund()/refundRemaining() (it goes
+     * back to the wallet) and only in full: a partial refund is answered with
+     * `payment.refund.wallet_partial_unsupported` (WALLET_PARTIAL_REFUND_UNSUPPORTED).
+     *
+     * @param array<string,mixed> $request
+     * @throws ConfigurationException for an unknown field or an invalid value (nothing is sent).
+     */
+    public function refundToWallet(string $intentId, array $request, string $idempotencyKey): PaymentIntent
+    {
+        $body = self::refundToWalletBody($request, self::REFUND_TO_WALLET_FIELDS, 'refundToWallet');
+
+        return $this->mutate(self::requireIntentId($intentId), 'refund-to-wallet', $body === [] ? null : $body, $idempotencyKey);
+    }
+
+    /**
+     * Read-only check whether refundToWallet() can be offered for this payment
+     * (POST /payments/{id}/refund-to-wallet/eligibility, same permission, step-up,
+     * no Idempotency-Key). `$request` takes only REFUND_TO_WALLET_ELIGIBILITY_FIELDS
+     * (`customerId`, `programId`); a POST keeps the customer id out of URLs and logs.
+     *
+     * @param array<string,mixed> $request
+     * @throws ConfigurationException for an unknown field or an invalid value (nothing is sent).
+     */
+    public function refundToWalletEligibility(string $intentId, array $request = []): RefundToWalletEligibility
+    {
+        $body = self::refundToWalletBody($request, self::REFUND_TO_WALLET_ELIGIBILITY_FIELDS, 'refundToWalletEligibility');
+        $response = $this->api->request(
+            'POST',
+            self::BASE . '/' . rawurlencode(self::requireIntentId($intentId)) . '/refund-to-wallet/eligibility',
+            $body === [] ? new \stdClass() : $body,
+            ['stepUp' => true]
+        );
+
+        return new RefundToWalletEligibility($response);
     }
 
     /** Voids an authorized-but-uncaptured payment. */
@@ -791,6 +853,54 @@ final class PaymentClient
     private static function dataOf(array $response): array
     {
         return isset($response['data']) && is_array($response['data']) ? $response['data'] : [];
+    }
+
+    /**
+     * The refund-to-wallet body: only `$allowed` keys, `amount` a positive
+     * canonical minor-unit string, every other member a non-empty string.
+     *
+     * @param array<string,mixed> $request
+     * @param list<string>        $allowed
+     * @return array<string,string>
+     */
+    private static function refundToWalletBody(array $request, array $allowed, string $operation): array
+    {
+        $unknown = array_values(array_diff(array_map('strval', array_keys($request)), $allowed));
+        if ($unknown !== []) {
+            throw new ConfigurationException(sprintf(
+                '%s: unknown field(s) %s; allowed: %s.',
+                $operation,
+                implode(', ', $unknown),
+                implode(', ', $allowed)
+            ));
+        }
+
+        $body = [];
+        foreach ($allowed as $field) {
+            if (!array_key_exists($field, $request)) {
+                continue;
+            }
+            $value = $request[$field];
+            if ($field === 'amount') {
+                $body['amount'] = \Lunixi\Sdk\Commerce\Money::positive($value);
+                continue;
+            }
+            if (!is_string($value) || trim($value) === '') {
+                throw new ConfigurationException(sprintf('%s: `%s` must be a non-empty string.', $operation, $field));
+            }
+            $body[$field] = $value;
+        }
+
+        return $body;
+    }
+
+    private static function requireIntentId(string $intentId): string
+    {
+        if (trim($intentId) === '') {
+            throw new ConfigurationException('A payment intent id is required.');
+        }
+
+        return $intentId;
     }
 
     private static function promissoryNotesPath(string $paymentId): string
