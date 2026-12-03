@@ -52,6 +52,7 @@ final class BankTransferClientTest extends TestCase
     private const TRANSFER_ID = '5a4c7e9d-6b8f-4dae-8fc0-7b9c1d3e5f60';
     private const QUOTE_ID = '6b5d8fae-7c9a-4ebf-90d1-8cad2e4f6a71';
     private const ORDER_ID = '7c6e9abf-8dab-4fc0-81e2-9dbe3f5a7b82';
+    private const RECIPIENT_ID = '8d7fabc0-9ebc-4ad1-92f3-aecf4a6b8c93';
 
     private string $publicKey = '';
 
@@ -104,6 +105,7 @@ final class BankTransferClientTest extends TestCase
             'sanctionStatus' => 'NOT_SCREENED', 'bankTransactionId' => null, 'bankState' => null,
             'createdAt' => '2026-01-01T07:00:00.000Z', 'submittedAt' => '2026-01-01T07:00:00.000Z', 'completedAt' => null,
             'failedAt' => null, 'returnedAt' => null, 'canceledAt' => null, 'otpExpiresAt' => null,
+            'plannedRail' => 'FAST', 'railFallbackFrom' => null, 'recipientId' => null, 'receiverAccountId' => null,
         ], $overrides);
     }
 
@@ -155,6 +157,9 @@ final class BankTransferClientTest extends TestCase
         $fx = $client->fx();
         $invocations = [
             'transfers.listPurposes' => ['listTransferPurposes', static fn () => $transfers->listPurposes(self::CONNECTION_ID)],
+            'transfers.preview' => ['previewTransfer', static fn () => $transfers->preview([
+                'accountId' => self::ACCOUNT_ID, 'recipientId' => self::RECIPIENT_ID, 'amountMinor' => '150075',
+            ])],
             'transfers.create' => ['createTransfer', static fn () => $transfers->create(self::transferRequest())],
             'transfers.list' => ['listTransfers', static fn () => $transfers->list()],
             'transfers.iterate' => ['listTransfers', static fn () => iterator_to_array($transfers->iterate())],

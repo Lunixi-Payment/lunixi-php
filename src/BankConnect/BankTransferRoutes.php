@@ -22,10 +22,18 @@ final class BankTransferRoutes
             'method' => 'GET', 'path' => self::BASE . '/transfer-purposes', 'idempotencyKey' => false,
             'query' => ['connectionId'],
         ],
+        'previewTransfer' => [
+            'method' => 'POST', 'path' => self::BASE . '/transfers/preview', 'idempotencyKey' => false,
+            'required' => ['accountId', 'amountMinor'],
+            'optional' => ['receiverIban', 'recipientId', 'receiverAccountId', 'currency'],
+        ],
         'createTransfer' => [
             'method' => 'POST', 'path' => self::BASE . '/transfers', 'idempotencyKey' => true,
-            'required' => ['accountId', 'receiverIban', 'receiverName', 'amountMinor'],
-            'optional' => ['currency', 'paymentPurpose', 'description'],
+            'required' => ['accountId', 'amountMinor'],
+            'optional' => [
+                'receiverIban', 'recipientId', 'receiverAccountId', 'receiverName',
+                'currency', 'paymentPurpose', 'description', 'saveRecipient',
+            ],
         ],
         'listTransfers' => [
             'method' => 'GET', 'path' => self::BASE . '/transfers', 'idempotencyKey' => false,
@@ -51,7 +59,29 @@ final class BankTransferRoutes
             'query' => ['limit', 'cursor', 'status'],
         ],
         'getFxOrder' => ['method' => 'GET', 'path' => self::BASE . '/fx/orders/:orderId', 'idempotencyKey' => false],
+        'listTransferRecipients' => [
+            'method' => 'GET', 'path' => self::BASE . '/transfer-recipients', 'idempotencyKey' => false,
+            'query' => ['limit', 'cursor', 'q'],
+        ],
+        'createTransferRecipient' => [
+            'method' => 'POST', 'path' => self::BASE . '/transfer-recipients', 'idempotencyKey' => false,
+            'required' => ['iban', 'name'],
+            'optional' => ['nickname'],
+        ],
+        'updateTransferRecipient' => [
+            'method' => 'PATCH', 'path' => self::BASE . '/transfer-recipients/:recipientId', 'idempotencyKey' => false,
+            'required' => [],
+            'optional' => ['name', 'nickname'],
+        ],
+        'deleteTransferRecipient' => [
+            'method' => 'DELETE', 'path' => self::BASE . '/transfer-recipients/:recipientId', 'idempotencyKey' => false,
+        ],
     ];
+
+    /** The receiver of a transfer or a preview: exactly one of these fields. */
+    public const RECEIVER_FIELDS = ['receiverIban', 'recipientId', 'receiverAccountId'];
+    public const RECIPIENT_NICKNAME_MAX = 64;
+    public const RECIPIENT_SEARCH_MAX = 64;
 
     /** `Idempotency-Key`: 8–200 printable ASCII characters. */
     public const IDEMPOTENCY_KEY_PATTERN = '/^[\x21-\x7E]{8,200}$/';

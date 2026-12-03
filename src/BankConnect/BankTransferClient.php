@@ -13,6 +13,7 @@ use Lunixi\Sdk\Exception\ConfigurationException;
  * Outgoing bank transfers — `$lunixi->bankConnect()->transfers()`.
  *
  *   listPurposes            GET  /api/v1/bank-connect/transfer-purposes?connectionId=
+ *   preview                 POST /api/v1/bank-connect/transfers/preview
  *   create                  POST /api/v1/bank-connect/transfers  (201, Idempotency-Key)
  *   list / iterate          GET  /api/v1/bank-connect/transfers
  *   get                     GET  /api/v1/bank-connect/transfers/{transferId}
@@ -26,8 +27,13 @@ use Lunixi\Sdk\Exception\ConfigurationException;
  * With an API key there is no e-mail code: the key's scope, the signature and
  * the source IP approve the transfer, so create() answers SUBMITTED and the
  * transfer is queued for the bank. Follow it with get() or the
- * `bank_transfer.*` webhooks (BankTransferEvent). The bank chooses the rail;
- * Lunixi does not check the balance — the bank decides.
+ * `bank_transfer.*` webhooks (BankTransferEvent). The rail is set when the
+ * transfer is created; preview() shows it beforehand. Lunixi does not check
+ * the balance — the bank decides.
+ *
+ * The receiver is exactly one of: receiverIban (typed IBAN), recipientId (a
+ * saved recipient, see BankConnectClient::transferRecipients()) or
+ * receiverAccountId (your own account on the same connection: internal transfer).
  */
 final class BankTransferClient
 {
@@ -59,11 +65,33 @@ final class BankTransferClient
     }
 
     /**
+     * Route preview: rail, arrival, receiving bank, notes. Stores nothing and
+     * sends nothing to the bank; creating the transfer applies the same rule.
+     *
+     * @param array<string,mixed> $request accountId, amountMinor, exactly one of receiverIban /
+     *   recipientId / receiverAccountId, optional currency.
+     * @throws ApiException 404 `bank_connect.transfer.recipient_not_found`, 400 `bank_connect.validation.invalid`.
+     */
+    public function preview(array $request): BankTransferPreview
+    {
+        $body = BankTransferRequests::body('previewTransfer', $request);
+        BankTransferRequests::receiver('previewTransfer', $body);
+        BankTransferRequests::currency($body);
+
+        return new BankTransferPreview(BankTransferRequests::dataOf(
+            BankTransferRequests::send($this->api, 'previewTransfer', [], [], $body)
+        ));
+    }
+
+    /**
      * Creates an outgoing transfer (HTTP 201).
      *
-     * @param array<string,mixed> $request accountId (source account), receiverIban (TR IBAN),
-     *   receiverName (2–140 characters), amountMinor (canonical integer string > 0, minor units: 150075 = 1,500.75 TRY),
-     *   optional currency (TRY), paymentPurpose (a code from listPurposes()), description (≤ 140).
+     * @param array<string,mixed> $request accountId (source account), exactly one of receiverIban (TR IBAN),
+     *   recipientId (saved recipient) or receiverAccountId (your own account, internal transfer);
+     *   receiverName (2–140 characters; required with receiverIban, otherwise the saved / account name is used),
+     *   amountMinor (canonical integer string > 0, minor units: 150075 = 1,500.75 TRY),
+     *   optional currency (TRY), paymentPurpose (a code from listPurposes()), description (≤ 140),
+     *   saveRecipient (['nickname' => ?string]: save the receiver once the bank accepts; ignored with receiverAccountId).
      * @param string|null $idempotencyKey 8–200 printable ASCII; generated when null. The SDK retries a
      *   network error or a 5xx with the same key. Pass your own (e.g. your payout id) to retry safely
      *   across processes: same key + same body → the existing transfer (`replayed()`), same key +
@@ -133,24 +161,23 @@ final class BankTransferClient
     /** @param array<string,mixed> $body */
     private static function checkTransfer(array &$body): void
     {
-        if (strlen($body['receiverIban']) > BankTransferRoutes::IBAN_MAX) {
-            throw new ConfigurationException("'receiverIban' must be at most " . BankTransferRoutes::IBAN_MAX . ' characters.');
+        $receiver = BankTransferRequests::receiver('createTransfer', $body);
+        if ($receiver === 'receiverIban' && !isset($body['receiverName'])) {
+            throw new ConfigurationException('createTransfer requires receiverName with receiverIban.');
         }
-        $nameLength = BankTransferRequests::chars($body['receiverName']);
-        if ($nameLength < BankTransferRoutes::RECEIVER_NAME_MIN || $nameLength > BankTransferRoutes::RECEIVER_NAME_MAX) {
-            throw new ConfigurationException(sprintf(
-                "'receiverName' must be %d-%d characters.",
-                BankTransferRoutes::RECEIVER_NAME_MIN,
-                BankTransferRoutes::RECEIVER_NAME_MAX
-            ));
+        if (isset($body['receiverName'])) {
+            $body['receiverName'] = BankTransferRequests::name('receiverName', $body['receiverName']);
         }
-        if (isset($body['currency'])) {
-            $currency = is_string($body['currency']) ? strtoupper(trim($body['currency'])) : '';
-            if (preg_match('/^[A-Z]{3}$/', $currency) !== 1) {
-                throw new ConfigurationException("'currency' must be an ISO 4217 code such as TRY.");
+        if (isset($body['saveRecipient'])) {
+            $save = $body['saveRecipient'];
+            if (!is_array($save) || array_diff(array_map('strval', array_keys($save)), ['nickname']) !== []) {
+                throw new ConfigurationException("'saveRecipient' must be an array with an optional nickname.");
             }
-            $body['currency'] = $currency;
+            $nickname = isset($save['nickname']) && $save['nickname'] !== '' ? BankTransferRequests::nickname($save['nickname']) : '';
+            // An empty JSON object, not [], so the gateway reads it as "save without a nickname".
+            $body['saveRecipient'] = $nickname === '' ? new \stdClass() : ['nickname' => $nickname];
         }
+        BankTransferRequests::currency($body);
         if (isset($body['paymentPurpose'])
             && (!is_string($body['paymentPurpose']) || preg_match(BankTransferRoutes::PAYMENT_PURPOSE_PATTERN, $body['paymentPurpose']) !== 1)) {
             throw new ConfigurationException("'paymentPurpose' must be a code from listPurposes() (letters, digits, underscore; at most 64).");

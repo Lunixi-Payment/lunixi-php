@@ -166,6 +166,30 @@ final class BankTransfer extends BankConnectResource
         return $this->strOrNull('otpExpiresAt');
     }
 
+    /** The route chosen when the transfer was created (same rule as preview()); null on older transfers. */
+    public function plannedRail(): ?string
+    {
+        return $this->strOrNull('plannedRail');
+    }
+
+    /** `FAST` when the receiving bank definitively rejected FAST and the transfer was resent via EFT. */
+    public function railFallbackFrom(): ?string
+    {
+        return $this->strOrNull('railFallbackFrom');
+    }
+
+    /** The saved recipient used, if any. */
+    public function recipientId(): ?string
+    {
+        return $this->strOrNull('recipientId');
+    }
+
+    /** The target account of a transfer between your own accounts. */
+    public function receiverAccountId(): ?string
+    {
+        return $this->strOrNull('receiverAccountId');
+    }
+
     /** COMPLETED, FAILED, RETURNED or CANCELED (a COMPLETED transfer can still become RETURNED). */
     public function isSettled(): bool
     {

@@ -211,9 +211,10 @@ final class BankConnectClientTest extends TestCase
             static fn (ReflectionMethod $m): string => $m->getName(),
             array_filter(
                 (new ReflectionClass(BankConnectClient::class))->getMethods(ReflectionMethod::IS_PUBLIC),
-                // transfers() / fx() return the money-movement sub-clients (BankTransferClientTest).
+                // transfers() / fx() / transferRecipients() return the money-movement sub-clients (BankTransferClientTest);
+                // posAccounts() returns the POS records sub-client (BankPosClientTest).
                 static fn (ReflectionMethod $m): bool => !$m->isConstructor() && !$m->isStatic()
-                    && !in_array($m->getName(), ['transfers', 'fx'], true)
+                    && !in_array($m->getName(), ['transfers', 'fx', 'transferRecipients', 'posAccounts'], true)
             )
         );
         sort($methods);
@@ -629,7 +630,7 @@ final class BankConnectClientTest extends TestCase
             'TRANSFER_IN', 'TRANSFER_OUT', 'INTERNAL_IN', 'INTERNAL_OUT', 'POS_SETTLEMENT', 'POS_SETTLEMENT_REFUND', 'FEE', 'TAX',
             'CASH_IN', 'CASH_OUT', 'CARD', 'LOAN', 'FX', 'INTEREST', 'OTHER',
         ], BankTransactionType::ALL);
-        $this->assertSame(['ACCOUNT_LIST', 'BALANCE', 'TRANSACTIONS', 'OUTGOING_TRANSFER', 'FX_EXCHANGE'], BankCapability::ALL);
+        $this->assertSame(['ACCOUNT_LIST', 'BALANCE', 'TRANSACTIONS', 'OUTGOING_TRANSFER', 'FX_EXCHANGE', 'POS_ACQUIRING'], BankCapability::ALL);
         $this->assertSame(['AVAILABLE', 'COMING_SOON'], BankAvailability::ALL);
         $this->assertSame(['QUEUED', 'SCHEDULED'], BankSyncStatus::ALL);
         $this->assertSame(['bank_account.transaction.received'], BankConnectEvents::ALL);

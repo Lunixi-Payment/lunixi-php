@@ -84,11 +84,17 @@ final class BankConnectClient
 
     private BankFxClient $fx;
 
+    private BankTransferRecipientClient $transferRecipients;
+
+    private BankPosClient $posAccounts;
+
     public function __construct(ApiClient $api)
     {
         $this->api = $api;
         $this->transfers = new BankTransferClient($api);
         $this->fx = new BankFxClient($api);
+        $this->transferRecipients = new BankTransferRecipientClient($api);
+        $this->posAccounts = new BankPosClient($api);
     }
 
     /** Outgoing transfers from a connected account (`bank-connect:transfer`). */
@@ -101,6 +107,18 @@ final class BankConnectClient
     public function fx(): BankFxClient
     {
         return $this->fx;
+    }
+
+    /** Saved transfer recipients ("my recipients"; `bank-connect:transfer`). */
+    public function transferRecipients(): BankTransferRecipientClient
+    {
+        return $this->transferRecipients;
+    }
+
+    /** The bank's merchant (POS) records, on connections with POS_ACQUIRING. */
+    public function posAccounts(): BankPosClient
+    {
+        return $this->posAccounts;
     }
 
     /**

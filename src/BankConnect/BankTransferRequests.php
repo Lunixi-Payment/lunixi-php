@@ -113,6 +113,67 @@ final class BankTransferRequests
         return $body;
     }
 
+    /**
+     * Exactly one of receiverIban / recipientId / receiverAccountId (the gateway
+     * answers 400 `receiver.exactly_one_required`). Returns the field given.
+     *
+     * @param array<string,mixed> $body
+     */
+    public static function receiver(string $routeName, array &$body): string
+    {
+        $given = array_values(array_filter(BankTransferRoutes::RECEIVER_FIELDS, static fn (string $key): bool => isset($body[$key])));
+        if (count($given) !== 1) {
+            throw new ConfigurationException("{$routeName} takes exactly one of " . implode(', ', BankTransferRoutes::RECEIVER_FIELDS) . '.');
+        }
+        $field = $given[0];
+        $body[$field] = self::text($field, $body[$field]);
+        if ($field === 'receiverIban' && strlen($body[$field]) > BankTransferRoutes::IBAN_MAX) {
+            throw new ConfigurationException("'receiverIban' must be at most " . BankTransferRoutes::IBAN_MAX . ' characters.');
+        }
+
+        return $field;
+    }
+
+    /** @param array<string,mixed> $body */
+    public static function currency(array &$body): void
+    {
+        if (!isset($body['currency'])) {
+            return;
+        }
+        $currency = is_string($body['currency']) ? strtoupper(trim($body['currency'])) : '';
+        if (preg_match('/^[A-Z]{3}$/', $currency) !== 1) {
+            throw new ConfigurationException("'currency' must be an ISO 4217 code such as TRY.");
+        }
+        $body['currency'] = $currency;
+    }
+
+    /** A receiver / recipient name: 2–140 characters, trimmed. @param mixed $value */
+    public static function name(string $field, $value): string
+    {
+        $name = self::text($field, $value);
+        $length = self::chars($name);
+        if ($length < BankTransferRoutes::RECEIVER_NAME_MIN || $length > BankTransferRoutes::RECEIVER_NAME_MAX) {
+            throw new ConfigurationException(sprintf(
+                "'%s' must be %d-%d characters.",
+                $field,
+                BankTransferRoutes::RECEIVER_NAME_MIN,
+                BankTransferRoutes::RECEIVER_NAME_MAX
+            ));
+        }
+
+        return $name;
+    }
+
+    /** A saved recipient nickname: at most 64 characters, trimmed ('' removes it on update). @param mixed $value */
+    public static function nickname($value): string
+    {
+        if (!is_string($value) || self::chars(trim($value)) > BankTransferRoutes::RECIPIENT_NICKNAME_MAX) {
+            throw new ConfigurationException("'nickname' must be a string of at most " . BankTransferRoutes::RECIPIENT_NICKNAME_MAX . ' characters.');
+        }
+
+        return trim($value);
+    }
+
     /** @param mixed $value */
     public static function description($value): void
     {
@@ -205,6 +266,11 @@ final class BankTransferRequests
                 return implode(',', $values);
             case 'accountId':
                 return self::requireId(is_string($value) ? $value : '', 'accountId');
+            case 'q':
+                if (!is_string($value) || trim($value) === '' || self::chars(trim($value)) > BankTransferRoutes::RECIPIENT_SEARCH_MAX) {
+                    throw new ConfigurationException("'q' must be 1-" . BankTransferRoutes::RECIPIENT_SEARCH_MAX . ' characters.');
+                }
+                return trim($value);
             case 'createdFrom':
             case 'createdTo':
                 if ($value instanceof DateTimeInterface) {
