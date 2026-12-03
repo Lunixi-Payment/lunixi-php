@@ -9,7 +9,7 @@
   },
   "require": {
     "php": "^8.2",
-    "codeigniter4/framework": "4.7.5",
+    "codeigniter4/framework": "4.7.6",
     "lunixi/php-sdk": "^2.0",
     "ext-sodium": "*",
     "ext-curl": "*",

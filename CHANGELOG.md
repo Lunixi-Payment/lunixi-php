@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.1 — 2026-12-03
+
+- CodeIgniter example: `codeigniter4/framework` 4.7.6 (4.7.5 is withdrawn by a security advisory and no longer installs).
+- Tests: the routing pin parity check with the Node SDK runs in the Lunixi monorepo only and is skipped in this repository.
+
 ## 2.2.0 — 2026-12-03
 
 - Bank transfers: `$client->bankConnect()->transfers()->preview(array $request)` (`POST /api/v1/bank-connect/transfers/preview`) → `BankTransferPreview` (`rail()`, `arrival()`, `receiverBank()`, `receiverIbanMasked()`, `ownAccount()`, `fastStatus()`, `notes()`); stores nothing. `create()` takes exactly one receiver — `receiverIban`, `recipientId` (a saved recipient) or `receiverAccountId` (your own account on the same connection: internal transfer) —, `receiverName` is required only with `receiverIban`, and `saveRecipient` (`['nickname' => ?string]`) saves the receiver once the bank accepts the transfer; checked before sending. `BankTransfer::plannedRail()`, `railFallbackFrom()`, `recipientId()`, `receiverAccountId()`. Saved recipients on `$client->bankConnect()->transferRecipients()` (`BankTransferRecipientClient`): `list` / `iterate` (`q`, `limit`, `cursor`), `create(['iban', 'name', 'nickname'?])` (409 `bank_connect.transfer.recipient_exists`), `update(string $recipientId, array $changes)` (`'nickname' => ''` removes it), `delete(string $recipientId)` → `BankTransferRecipient`. New constants `BankTransferArrival`, `BankFastStatus`, `BankTransferPreviewNote`; `BankTransferRoutes` gains the same five routes as the Node SDK.

@@ -114,6 +114,9 @@ final class RoutingPinTest extends TestCase
     /** The Node SDK is the reference: the same field and value lists. */
     public function testListsMatchTheNodeSdk(): void
     {
+        if (!is_file(__DIR__ . '/../../../node/src/payment/routing-pin-values.js')) {
+            $this->markTestSkipped('Parity with the Node SDK is checked in the Lunixi monorepo only.');
+        }
         $node = (string) file_get_contents(__DIR__ . '/../../../node/src/payment/routing-pin-values.js');
         $this->assertStringContainsString("const ROUTING_PIN_FIELDS = freeze(['providerCode', 'credentialId', 'mode']);", $node);
         foreach (PaymentConnection::FIELDS as $field) {
