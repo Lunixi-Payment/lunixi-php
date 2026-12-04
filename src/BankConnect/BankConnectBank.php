@@ -9,7 +9,9 @@ namespace Lunixi\Sdk\BankConnect;
  *
  * `availability` is AVAILABLE when the bank can be connected (the connection
  * itself is started in the Lunixi dashboard) and COMING_SOON otherwise; a
- * COMING_SOON bank has no capabilities.
+ * COMING_SOON bank has no capabilities and no providers. capabilities() is
+ * what the recommended provider offers; providers() lists every provider the
+ * bank can be connected through (the provider is chosen in the dashboard).
  */
 final class BankConnectBank extends BankConnectResource
 {
@@ -66,5 +68,23 @@ final class BankConnectBank extends BankConnectResource
     public function supports(string $capability): bool
     {
         return in_array($capability, $this->capabilities(), true);
+    }
+
+    /**
+     * Providers the bank can be connected through, the recommended one first.
+     *
+     * @return BankConnectProvider[]
+     */
+    public function providers(): array
+    {
+        $values = $this->data['providers'] ?? [];
+        if (!is_array($values)) {
+            return [];
+        }
+
+        return array_values(array_map(
+            static fn (array $provider): BankConnectProvider => new BankConnectProvider($provider),
+            array_filter($values, 'is_array')
+        ));
     }
 }

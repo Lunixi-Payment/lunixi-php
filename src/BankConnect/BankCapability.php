@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Lunixi\Sdk\BankConnect;
 
 /**
- * What a bank or a connection offers. OUTGOING_TRANSFER and FX_EXCHANGE: the
- * connection can send transfers (BankTransferClient) and exchange currency
- * (BankFxClient). POS_ACQUIRING: the bank's merchant (POS) records are read
- * (BankPosClient); it cannot be turned off.
+ * What a bank, a provider or a connection offers. OUTGOING_TRANSFER and
+ * FX_EXCHANGE: the connection can send transfers (BankTransferClient) and
+ * exchange currency (BankFxClient). POS_ACQUIRING: the bank's merchant (POS)
+ * records are read (BankPosClient). On a connection, capabilities() lists only
+ * the ENABLED features; every feature but ACCOUNT_LIST, POS_ACQUIRING included,
+ * can be turned on or off in the Lunixi dashboard (see
+ * BankConnectConnection::capabilityStatus()).
  */
 final class BankCapability
 {

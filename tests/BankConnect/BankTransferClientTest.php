@@ -354,6 +354,25 @@ final class BankTransferClientTest extends TestCase
         }
     }
 
+    public function testAFeatureTurnedOffIsAConflictWithTheCapability(): void
+    {
+        [$client, $http] = $this->make();
+        $http->pushJson(409, [
+            'code' => 'bank_connect.capability.disabled',
+            'message' => 'This feature is turned off on this bank connection.',
+            'details' => ['capability' => 'OUTGOING_TRANSFER'],
+        ]);
+        try {
+            $client->transfers()->create(self::transferRequest());
+            $this->fail('expected an ApiException');
+        } catch (ApiException $error) {
+            $this->assertSame(409, $error->getStatusCode());
+            $this->assertSame('bank_connect.capability.disabled', $error->getErrorCode());
+            $this->assertSame('OUTGOING_TRANSFER', $error->getResponseBody()['details']['capability'] ?? null);
+        }
+        $this->assertSame(1, $http->callCount(), 'a 409 is not retried');
+    }
+
     // ── Field lock ────────────────────────────────────────────────────────────
 
     /** @return array<string,array{0:class-string,1:string[]}> */

@@ -18,7 +18,9 @@ use Lunixi\Sdk\Exception\ConfigurationException;
  *   list / iterate          GET  /api/v1/bank-connect/transfers
  *   get                     GET  /api/v1/bank-connect/transfers/{transferId}
  *
- * Available on a connection whose capabilities include OUTGOING_TRANSFER.
+ * Available on a connection whose capabilities include OUTGOING_TRANSFER;
+ * when you turned the feature off in the dashboard, sending is 409
+ * `bank_connect.capability.disabled` (`details.capability`).
  * Every route, reads included, is signed and needs the `bank-connect:transfer`
  * scope; the key must have an IP allowlist and the request must come from a
  * listed IP (403 `bank_connect.auth.ip_allowlist_required` /

@@ -18,7 +18,9 @@ use Lunixi\Sdk\Exception\ConfigurationException;
  *   listOrders / iterateOrders GET /api/v1/bank-connect/fx/orders
  *   getOrder                  GET  /api/v1/bank-connect/fx/orders/{orderId}
  *
- * Available on a connection whose capabilities include FX_EXCHANGE. The two
+ * Available on a connection whose capabilities include FX_EXCHANGE; when you
+ * turned the feature off in the dashboard, quotes and orders are 409
+ * `bank_connect.capability.disabled` (`details.capability`). The two
  * accounts are active accounts of the same connection in different
  * currencies. Same scope (`bank-connect:transfer`) and IP allowlist rule as
  * transfers.

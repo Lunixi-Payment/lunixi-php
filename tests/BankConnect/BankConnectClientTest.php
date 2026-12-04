@@ -14,6 +14,8 @@ use Lunixi\Sdk\BankConnect\BankAccountStatus;
 use Lunixi\Sdk\BankConnect\BankAccountTransactionReceived;
 use Lunixi\Sdk\BankConnect\BankAvailability;
 use Lunixi\Sdk\BankConnect\BankCapability;
+use Lunixi\Sdk\BankConnect\BankCapabilityStatus;
+use Lunixi\Sdk\BankConnect\BankCapabilityStatusReason;
 use Lunixi\Sdk\BankConnect\BankConnectAccount;
 use Lunixi\Sdk\BankConnect\BankConnectBalance;
 use Lunixi\Sdk\BankConnect\BankConnectBank;
@@ -22,10 +24,17 @@ use Lunixi\Sdk\BankConnect\BankConnectClient;
 use Lunixi\Sdk\BankConnect\BankConnectConnection;
 use Lunixi\Sdk\BankConnect\BankConnectEvents;
 use Lunixi\Sdk\BankConnect\BankConnectFreshness;
+use Lunixi\Sdk\BankConnect\BankConnectionAccountLink;
+use Lunixi\Sdk\BankConnect\BankConnectionCapabilityStatus;
+use Lunixi\Sdk\BankConnect\BankConnectionEvents;
+use Lunixi\Sdk\BankConnect\BankConnectionProviderChanged;
 use Lunixi\Sdk\BankConnect\BankConnectionStatus;
+use Lunixi\Sdk\BankConnect\BankConnectProvider;
 use Lunixi\Sdk\BankConnect\BankConnectResource;
 use Lunixi\Sdk\BankConnect\BankConnectSyncRequest;
 use Lunixi\Sdk\BankConnect\BankConnectTransaction;
+use Lunixi\Sdk\BankConnect\BankOnboardingMode;
+use Lunixi\Sdk\BankConnect\BankProviderKind;
 use Lunixi\Sdk\BankConnect\BankSyncStatus;
 use Lunixi\Sdk\BankConnect\BankTransactionDirection;
 use Lunixi\Sdk\BankConnect\BankTransactionType;
@@ -123,6 +132,13 @@ final class BankConnectClientTest extends TestCase
         return [
             'bankId' => self::BANK_ID, 'eftCode' => '0000', 'name' => 'ÖRNEK BANKA', 'shortName' => 'ÖRNEK', 'bic' => 'ORNKTRIS',
             'country' => 'TR', 'availability' => 'AVAILABLE', 'capabilities' => ['ACCOUNT_LIST', 'BALANCE', 'TRANSACTIONS'],
+            'providers' => [
+                [
+                    'providerCode' => 'ORNEK_DIRECT', 'displayName' => 'Örnek Banka', 'kind' => 'BANK_DIRECT',
+                    'capabilities' => ['ACCOUNT_LIST', 'BALANCE', 'TRANSACTIONS'], 'onboardingMode' => 'API', 'recommended' => true,
+                ],
+                ['providerCode' => 'ORNEK_HUB', 'displayName' => 'Örnek Hub', 'kind' => 'FUTURE_KIND', 'capabilities' => ['ACCOUNT_LIST'], 'recommended' => false],
+            ],
         ];
     }
 
@@ -132,7 +148,14 @@ final class BankConnectClientTest extends TestCase
             'connectionId' => self::CONNECTION_ID, 'bank' => self::bankRef(), 'status' => 'ACTIVE', 'statusReasonCode' => 'activated',
             'createdAt' => '2026-01-01T06:00:00.000Z', 'activatedAt' => '2026-01-01T07:00:00.000Z',
             'lastSuccessfulSyncAt' => '2026-01-01T07:05:00.000Z', 'accountCount' => 2,
+            'providerCode' => 'ORNEK_DIRECT', 'providerDisplayName' => 'Örnek Banka',
             'capabilities' => ['ACCOUNT_LIST', 'BALANCE', 'TRANSACTIONS', 'OUTGOING_TRANSFER'],
+            'capabilityStatus' => [
+                ['capability' => 'ACCOUNT_LIST', 'status' => 'ENABLED', 'since' => '2026-01-01T07:00:00.000Z'],
+                ['capability' => 'OUTGOING_TRANSFER', 'status' => 'ENABLED'],
+                ['capability' => 'POS_ACQUIRING', 'status' => 'DISABLED', 'reason' => 'merchant_disabled', 'since' => '2026-01-02T07:00:00.000Z'],
+                ['capability' => 'FX_EXCHANGE', 'status' => 'SETUP_REQUIRED', 'reason' => 'some_future_reason'],
+            ],
         ];
     }
 
@@ -449,6 +472,19 @@ final class BankConnectClientTest extends TestCase
         $this->assertFalse($soon->isAvailable());
         $this->assertSame([], $soon->capabilities());
         $this->assertNull($soon->shortName(), 'a field the gateway leaves out reads as null');
+        $this->assertSame([], $soon->providers(), 'a COMING_SOON bank has no providers');
+
+        [$recommended, $other] = $bank->providers();
+        $this->assertInstanceOf(BankConnectProvider::class, $recommended);
+        $this->assertSame('ORNEK_DIRECT', $recommended->providerCode());
+        $this->assertSame('Örnek Banka', $recommended->displayName());
+        $this->assertSame(BankProviderKind::BANK_DIRECT, $recommended->kind());
+        $this->assertSame(BankOnboardingMode::API, $recommended->onboardingMode());
+        $this->assertTrue($recommended->recommended());
+        $this->assertTrue($recommended->supports(BankCapability::TRANSACTIONS));
+        $this->assertSame('FUTURE_KIND', $other->kind(), 'unknown kinds pass through');
+        $this->assertNull($other->onboardingMode());
+        $this->assertFalse($other->recommended());
     }
 
     public function testConnectionAndAccount(): void
@@ -464,6 +500,19 @@ final class BankConnectClientTest extends TestCase
         $this->assertSame(2, $connection->accountCount());
         $this->assertTrue($connection->supports(BankCapability::OUTGOING_TRANSFER));
         $this->assertFalse($connection->supports(BankCapability::FX_EXCHANGE));
+        $this->assertSame('ORNEK_DIRECT', $connection->providerCode());
+        $this->assertSame('Örnek Banka', $connection->providerDisplayName());
+        $states = $connection->capabilityStatus();
+        $this->assertCount(4, $states);
+        $this->assertInstanceOf(BankConnectionCapabilityStatus::class, $states[0]);
+        $this->assertTrue($states[0]->isEnabled());
+        $this->assertSame('2026-01-01T07:00:00.000Z', $states[0]->since());
+        $this->assertNull($states[1]->reason());
+        $this->assertSame(BankCapability::POS_ACQUIRING, $states[2]->capability());
+        $this->assertSame(BankCapabilityStatus::DISABLED, $states[2]->status());
+        $this->assertSame(BankCapabilityStatusReason::MERCHANT_DISABLED, $states[2]->reason());
+        $this->assertFalse($connection->supports(BankCapability::POS_ACQUIRING), 'capabilities lists the ENABLED features only');
+        $this->assertSame('some_future_reason', $states[3]->reason(), 'unknown reasons pass through');
 
         $account = $client->getAccount(self::ACCOUNT_ID);
         $this->assertSame('TR00 **** **** **** **** **00 00', $account->ibanMasked());
@@ -573,9 +622,14 @@ final class BankConnectClientTest extends TestCase
         // ApiAccountJson, ApiBalanceJson, ApiTransactionDetailJson, ApiSyncRequestJson; webhook
         // BankAccountWebhookPayload (bank-account-webhook.ts).
         return [
-            'bank' => [BankConnectBank::class, ['bankId', 'eftCode', 'name', 'shortName', 'bic', 'country', 'availability', 'capabilities']],
+            'bank' => [BankConnectBank::class, ['bankId', 'eftCode', 'name', 'shortName', 'bic', 'country', 'availability', 'capabilities', 'providers']],
+            'provider' => [BankConnectProvider::class, ['providerCode', 'displayName', 'kind', 'capabilities', 'onboardingMode', 'recommended']],
+            'capability status' => [BankConnectionCapabilityStatus::class, ['capability', 'status', 'reason', 'since']],
             'bank ref' => [BankConnectBankRef::class, ['bankId', 'eftCode', 'name']],
-            'connection' => [BankConnectConnection::class, ['connectionId', 'bank', 'status', 'statusReasonCode', 'createdAt', 'activatedAt', 'lastSuccessfulSyncAt', 'accountCount', 'capabilities']],
+            'connection' => [BankConnectConnection::class, [
+                'connectionId', 'bank', 'status', 'statusReasonCode', 'createdAt', 'activatedAt', 'lastSuccessfulSyncAt', 'accountCount',
+                'providerCode', 'providerDisplayName', 'capabilities', 'capabilityStatus',
+            ]],
             'freshness' => [BankConnectFreshness::class, ['lastSuccessfulSyncAt', 'nextSyncAvailableAt', 'minSyncIntervalSeconds']],
             'account' => [BankConnectAccount::class, [
                 'accountId', 'connectionId', 'bank', 'ibanMasked', 'accountNumberMasked', 'currency', 'branchCode', 'branchName', 'productCode',
@@ -594,6 +648,12 @@ final class BankConnectClientTest extends TestCase
                 'transactionId', 'accountId', 'connectionId', 'bankEftCode', 'bankName', 'direction', 'amountMinor', 'currency', 'bookedAt',
                 'valueAt', 'receivedAt', 'canonicalType', 'description', 'counterpartyNameMasked', 'counterpartyIbanMasked', 'receiptNo',
             ]],
+            // bank-account-webhook.policy.ts BANK_CONNECTION_WEBHOOK_PAYLOAD_FIELDS.
+            'provider changed webhook' => [BankConnectionProviderChanged::class, [
+                'previousConnectionId', 'connectionId', 'bankEftCode', 'bankName', 'previousProviderCode', 'providerCode',
+                'providerDisplayName', 'status', 'accountLinks', 'changedAt',
+            ]],
+            'account link' => [BankConnectionAccountLink::class, ['fromAccountId', 'toAccountId', 'matchedBy']],
         ];
     }
 
@@ -605,7 +665,7 @@ final class BankConnectClientTest extends TestCase
     public function testOneAccessorPerGatewayField(string $class, array $fields): void
     {
         // Convenience readers derived from a field; they add no field of their own.
-        $derived = ['get', 'raw', 'isAvailable', 'supports', 'isCredit', 'isDebit', 'isQueued', 'environment', 'fromEvent'];
+        $derived = ['get', 'raw', 'isAvailable', 'supports', 'isCredit', 'isDebit', 'isQueued', 'isEnabled', 'environment', 'fromEvent'];
         $accessors = [];
         foreach ((new ReflectionClass($class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
             if ($method->isConstructor() || in_array($method->getName(), $derived, true)) {
@@ -634,6 +694,16 @@ final class BankConnectClientTest extends TestCase
         $this->assertSame(['AVAILABLE', 'COMING_SOON'], BankAvailability::ALL);
         $this->assertSame(['QUEUED', 'SCHEDULED'], BankSyncStatus::ALL);
         $this->assertSame(['bank_account.transaction.received'], BankConnectEvents::ALL);
+        // BANK_CONNECT_CAPABILITY_STATES; provider kind and onboarding mode of the catalogue.
+        $this->assertSame(['BANK_DIRECT', 'AGGREGATOR', 'SIMULATOR'], BankProviderKind::ALL);
+        $this->assertSame(['MANUAL', 'API'], BankOnboardingMode::ALL);
+        $this->assertSame(['ENABLED', 'DISABLED', 'SETUP_REQUIRED', 'BANK_DENIED', 'UNAVAILABLE'], BankCapabilityStatus::ALL);
+        $this->assertSame(
+            ['merchant_disabled', 'credential_fields', 'signing_certificate', 'provider_denied', 'not_supported_by_provider'],
+            BankCapabilityStatusReason::ALL
+        );
+        $this->assertSame(['bank_connection.provider_changed'], BankConnectionEvents::ALL);
+        $this->assertSame('bank_connection.*', BankConnectionEvents::ALL_EVENTS);
     }
 
     // ── Webhook ───────────────────────────────────────────────────────────────
@@ -687,6 +757,63 @@ final class BankConnectClientTest extends TestCase
     {
         $this->expectException(ConfigurationException::class);
         BankAccountTransactionReceived::fromEvent(new WebhookEvent('evt_1', 'payment.captured', '2026-01-01T00:00:00Z', ['intentId' => 'pi_1']));
+    }
+
+    public function testProviderChangedWebhookVerifiesAndReads(): void
+    {
+        $secret = 'whsec_test_bank_connect';
+        $eventId = '7c6e9a1f-8d0b-5fca-8bec-9d1e3f5a7b8c';
+        $newConnectionId = '5b4d7f9a-6c8e-4a0b-9cad-7e9f1a3b5c6d';
+        $timestamp = gmdate('Y-m-d\TH:i:s.000\Z');
+        $body = (string) json_encode([
+            'id' => $eventId,
+            'type' => 'bank_connection.provider_changed',
+            'sourceService' => 'bank-connect-service',
+            'organizationId' => 'org_1',
+            'productCode' => 'BANK_CONNECT',
+            'environment' => 'LIVE',
+            'eventVersion' => 1,
+            'schemaVersion' => 'v1',
+            'createdAt' => $timestamp,
+            'data' => [
+                'previousConnectionId' => self::CONNECTION_ID, 'connectionId' => $newConnectionId, 'bankEftCode' => '0000',
+                'bankName' => 'ÖRNEK BANKA', 'previousProviderCode' => null, 'providerCode' => 'ORNEK_DIRECT',
+                'providerDisplayName' => 'Örnek Banka', 'status' => 'PENDING_SETUP',
+                'accountLinks' => [
+                    ['fromAccountId' => self::ACCOUNT_ID, 'toAccountId' => self::OTHER_ACCOUNT_ID, 'matchedBy' => 'ACCOUNT_NUMBER'],
+                ],
+                'changedAt' => '2026-01-01T10:00:00.000Z',
+            ],
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $headers = [
+            'x-lunixi-event-id' => $eventId,
+            'x-lunixi-event-type' => 'bank_connection.provider_changed',
+            'x-lunixi-signature' => 'v2=' . hash_hmac('sha256', $eventId . '.' . $timestamp . '.' . $body, $secret),
+            'x-lunixi-signature-timestamp' => $timestamp,
+        ];
+
+        $event = (new WebhookVerifier())->verify($body, $headers, $secret);
+        $this->assertSame(BankConnectionEvents::PROVIDER_CHANGED, $event->type());
+        $this->assertTrue($event->matches(BankConnectionEvents::ALL_EVENTS));
+
+        $change = BankConnectionProviderChanged::fromEvent($event);
+        $this->assertSame(self::CONNECTION_ID, $change->previousConnectionId());
+        $this->assertSame($newConnectionId, $change->connectionId());
+        $this->assertSame('ÖRNEK BANKA', $change->bankName());
+        $this->assertNull($change->previousProviderCode(), 'a null field reads as null');
+        $this->assertSame('ORNEK_DIRECT', $change->providerCode());
+        $this->assertSame(BankConnectionStatus::PENDING_SETUP, $change->status());
+        $this->assertSame('2026-01-01T10:00:00.000Z', $change->changedAt());
+        [$link] = $change->accountLinks();
+        $this->assertSame(self::ACCOUNT_ID, $link->fromAccountId());
+        $this->assertSame(self::OTHER_ACCOUNT_ID, $link->toAccountId());
+        $this->assertSame('ACCOUNT_NUMBER', $link->matchedBy());
+    }
+
+    public function testProviderChangedRefusesAnotherEventType(): void
+    {
+        $this->expectException(ConfigurationException::class);
+        BankConnectionProviderChanged::fromEvent(new WebhookEvent('evt_1', BankConnectEvents::TRANSACTION_RECEIVED, '2026-01-01T00:00:00Z', []));
     }
 
     public function testDateTimesAreSentInUtcWithMilliseconds(): void

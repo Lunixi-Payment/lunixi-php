@@ -187,7 +187,8 @@ final class BankPosClient
      * Brings the intraday read forward. SCHEDULED with scheduledAt() when the
      * bank's read interval has not passed.
      *
-     * @throws ApiException
+     * @throws ApiException 409 `bank_connect.capability.disabled` when POS_ACQUIRING
+     *   is turned off on the connection.
      */
     public function requestSync(string $posAccountId): BankPosSyncRequest
     {
