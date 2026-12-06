@@ -66,6 +66,28 @@ final class PaymentAction
         return is_string($url) && $url !== '' ? $url : null;
     }
 
+    /**
+     * REDIRECT of a payment that can continue on the buyer's phone: short link
+     * for a QR code — url, expiresAt (ISO 8601), status (WAITING |
+     * HANDOFF_OPENED). Draw the QR from url on computers, tablets and devices;
+     * on a phone send the buyer to redirectUrl() instead.
+     *
+     * @return array{url:string,expiresAt:string,status:string}|null
+     */
+    public function handoff(): ?array
+    {
+        $handoff = $this->data['handoff'] ?? null;
+        if (!is_array($handoff) || !is_string($handoff['url'] ?? null) || $handoff['url'] === '') {
+            return null;
+        }
+
+        return [
+            'url' => $handoff['url'],
+            'expiresAt' => (string) ($handoff['expiresAt'] ?? ''),
+            'status' => (string) ($handoff['status'] ?? 'WAITING'),
+        ];
+    }
+
     /** @return MethodInputField[] INPUT: the fields to send as confirm `fields`. */
     public function inputFields(): array
     {
@@ -121,6 +143,20 @@ final class PaymentAction
     public function appApproval(): ?array
     {
         $approval = $this->data['appApproval'] ?? null;
+
+        return is_array($approval) ? $approval : null;
+    }
+
+    /**
+     * APP_APPROVAL of MOBILE_BILLING: the operator sent an approval SMS to the
+     * buyer's line — maskedTarget, expiresAt. The buyer approves by replying to
+     * the message; nothing is confirmed.
+     *
+     * @return array<string,string>|null
+     */
+    public function smsApproval(): ?array
+    {
+        $approval = $this->data['smsApproval'] ?? null;
 
         return is_array($approval) ? $approval : null;
     }
