@@ -56,12 +56,16 @@ final class FraudClient
     /** Named lists (`@list:<slug>` in rule values); writes need an actor id. */
     public FraudNamedListsClient $namedLists;
 
+    /** History import (past events, labels, list entries, customer profiles); writes need an actor id. */
+    public FraudHistoryImportsClient $historyImports;
+
     public function __construct(ApiClient $api)
     {
         $this->api = $api;
         $this->events = new FraudEventsClient($api);
         $this->ukClaims = new FraudUkClaimsClient($api);
         $this->namedLists = new FraudNamedListsClient($api);
+        $this->historyImports = new FraudHistoryImportsClient($api);
     }
 
     public function evaluate(EvaluateRequest $request): FraudDecision

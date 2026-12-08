@@ -1346,14 +1346,230 @@ $evidence = $client->identity()->agents->verify([
   debits a mandate twice; the same key with another request is 409
   `identity.agent_verify.idempotency_conflict`.
 - Amounts and limits are minor-unit strings (`'12500'`); `mandateId` needs
-  `amount`, and `amount` goes with `currency`.
+  `amount` unless `action` is given, and `amount` goes with `currency`.
 - `proof.token` and the mandate's `documentJws` are returned only when
   `proof.verifiable` / `documentVerifiable` is true.
 - Mandates: `agentMandates->get($id)`, `list(['status' => …, 'limit' => …,
   'cursor' => …])` (an `IdentityAgentMandatePage`), `iterate()`,
   `revoke($id, ['reason' => …])`. A mandate that is not found (or not yours)
-  throws `ApiException` with status 404 and code
+  answers HTTP 404 and throws `ApiException` with status 404 and code
   `IdentityAgentErrorCode::MANDATE_NOT_FOUND`.
+
+#### Action scope and two-step reservation
+
+A mandate can name what the agent may do (`actions`, codes of the action
+catalog such as `transfer.fast` or your own `custom:<name>`), which tools it
+may call (`tools`), on which host (`audience`), how much per time window
+(`velocity`) and above which amount the user must confirm
+(`confirmationAbove`). A mandate without these fields behaves as before.
+
+With `'reserve' => true`, `agents->verify()` holds the amount instead of
+debiting it. Run your tool, then confirm the hold with `commitReservation()`,
+or give it back with `releaseReservation()` when the tool failed or your own
+rule refused. A hold that is neither confirmed nor released is given back when
+it expires.
+
+```php
+use Lunixi\Sdk\Identity\ArgumentsDigest;
+
+$mandate = $client->identity()->agentMandates->create([
+    'subject' => ['type' => 'account', 'id' => 'customer-001'],
+    'agent' => ['issuerId' => 'agent.example'],
+    'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
+    'validUntil' => '2027-01-08T00:00:00Z',
+    'actions' => [
+        ['code' => 'transfer.fast', 'limits' => ['perTransactionMax' => '25000', 'allowList' => ['recipientRefs' => ['TR000000000000000000000001']]]],
+        ['code' => 'account.transactions_read', 'limits' => ['dataScope' => ['lookbackDays' => 90]]],
+    ],
+    'tools' => ['create_transfer', 'read_transactions'],
+    'velocity' => [['windowSeconds' => 86400, 'maxAmount' => '100000', 'maxCount' => 10]],
+    'confirmationAbove' => '20000',
+]);
+
+// Per tool call: bind the hold to the exact arguments.
+$args = ['amount' => '12500', 'currency' => 'TRY', 'recipient' => 'TR000000000000000000000001'];
+$digest = ArgumentsDigest::of($args);                   // "sha256:…"
+$evidence = $client->identity()->agents->verify([
+    'agentProof' => ['httpSignature' => $httpSignature],
+    'surface' => 'mcp',
+    'idempotencyKey' => 'transfer-001-verify',
+    'mandateId' => $mandate['id'], 'amount' => $args['amount'], 'currency' => $args['currency'],
+    'subjectRef' => 'customer-001',
+    'action' => 'transfer.fast', 'argumentsDigest' => $digest,
+    'context' => ['toolName' => 'create_transfer', 'recipientRef' => $args['recipient']],
+    'reserve' => true, 'reserveTtlSeconds' => 120,
+]);
+$hold = $evidence['mandateReservation'] ?? null;        // performed, outcome, reservationId, expiresAt, …
+// `performed` only says the mandate was asked: the amount is held when `outcome` is 'allowed'.
+$held = ($hold['performed'] ?? false) === true && ($hold['outcome'] ?? null) === 'allowed';
+
+// Your own rule decides; the evidence never starts or stops a payment.
+if ($held) {
+    $agents = $client->identity()->agents;
+    if (!myRuleAllows($evidence)) {
+        $agents->releaseReservation($hold['reservationId'], ['idempotencyKey' => 'transfer-001-release']);
+    } else {
+        try {
+            createTransfer($args);
+            $agents->commitReservation($hold['reservationId'], [
+                'amount' => $args['amount'], 'argumentsDigest' => $digest, 'idempotencyKey' => 'transfer-001-commit',
+            ]);
+        } catch (\Throwable $error) {
+            $agents->releaseReservation($hold['reservationId'], ['idempotencyKey' => 'transfer-001-release']);
+            throw $error;
+        }
+    }
+}
+```
+
+- `reserve` and `consume` cannot both be true; `reserveTtlSeconds` (10-900,
+  default 300) only with `'reserve' => true`. `context` also accepts
+  `accountRef`, `lookbackDays` (0-3660), `instrumentRef` and `institutionRef`.
+- `commitReservation()` needs the same `amount` and `argumentsDigest` as the
+  hold. A hold that can no longer be confirmed or released is an answer
+  (`applied: false` with `outcome`), not an exception. A reservation that is
+  not found answers HTTP 404 (`IdentityAgentErrorCode::RESERVATION_NOT_FOUND`).
+- `ArgumentsDigest::of($value)` is SHA-256 over canonical JSON (RFC 8785) of
+  the value. Numbers must be whole and within ±9007199254740991 (a float
+  such as `1.0` counts as the integer `1`): pass amounts and decimals as
+  strings, a fraction throws `ConfigurationException`. A PHP list is a JSON array and any other array a
+  JSON object; `[]` is the empty array, write the empty object as
+  `new \stdClass()`. Decode JSON arguments with `json_decode($json)` (not
+  `json_decode($json, true)`) so `{}` and `[]` stay apart.
+- `IdentityAgentValues::IDENTITY_AGENT_ACTIONS` lists the 70 action codes of
+  catalog version `IDENTITY_AGENT_ACTION_CATALOG_VERSION` (1), grouped by
+  `IDENTITY_AGENT_ACTION_FAMILIES`. Codes outside the list are accepted; give
+  their `attributes` (`nature`, `limitForms`, `risk`, `reversible`) in the
+  mandate, otherwise the most cautious ones apply.
+
+#### Request body bound to the signature
+
+When the agent's signature covers `content-digest`, forward the request's
+`Content-Digest` header and the digest of the body you received; the body
+itself is never sent.
+
+```php
+use Lunixi\Sdk\Identity\ContentDigest;
+
+$rawBody = file_get_contents('php://input');            // exactly as received, before parsing
+$evidence = $client->identity()->agents->verify([
+    'agentProof' => ['httpSignature' => [
+        'signature' => $signature, 'signatureInput' => $signatureInput, 'signatureAgent' => $signatureAgent,
+        'method' => 'POST', 'authority' => 'shop.example.com', 'path' => '/mcp',
+        'contentDigest' => $_SERVER['HTTP_CONTENT_DIGEST'],  // the header, as received
+        'bodyDigest' => ContentDigest::of($rawBody),         // "sha-256=:…:"
+    ]],
+    'surface' => 'mcp',
+    'idempotencyKey' => 'order-42-attempt-1',
+]);
+// $evidence['bodyBound']: true when the agent's signature covers this exact body.
+```
+
+`ContentDigest::of($body)` hashes the string as it is (a PHP string is bytes;
+a text body is its UTF-8 bytes), `sha-256` by default or `sha-512` as the
+second argument; anything that is not a string throws
+`ConfigurationException`. When the body does not match, `agent.reasonCodes`
+carries one of `IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES`.
+
+#### User confirmation with a passkey
+
+A mandate can ask for the user's own confirmation (`requiresConfirmation` on an
+action, `confirmationAbove`). The user confirms with a passkey on your domain;
+Lunixi verifies the assertion against the public key you registered.
+
+```php
+// 1. Once per passkey: after the user created a passkey on your page, register its public key.
+$client->identity()->agentConfirmationKeys->register([
+    'subject' => ['type' => 'account', 'id' => 'customer-001'],
+    'credentialId' => $credentialId,        // the passkey's rawId, base64url
+    'publicKey' => $publicJwk,              // e.g. ['kty' => 'EC', 'crv' => 'P-256', 'x' => …, 'y' => …]
+    'algorithm' => 'ES256',                 // ES256 | RS256 | EdDSA
+    'rpId' => 'shop.example.com',           // one of your registered domains
+]);
+
+// 2. A hold that needs the user's confirmation: a single-use challenge (5 minutes).
+$challenge = $client->identity()->agents->createReservationConfirmationChallenge($reservationId);
+
+// 3. Your page runs the passkey prompt (navigator.credentials.get) with $challenge['challenge']
+//    and posts the assertion back (rawId, clientDataJSON, authenticatorData, signature; base64url).
+
+// 4. Confirm the hold with the assertion BEFORE your tool runs. The hold stays open.
+$agents = $client->identity()->agents;
+$confirmed = $agents->confirmReservation($reservationId, [
+    'idempotencyKey' => 'transfer-001-confirm',
+    'confirmation' => [
+        'type' => 'webauthn', 'challengeId' => $challenge['challengeId'],
+        'credentialId' => $assertion['rawId'], 'clientDataJSON' => $assertion['clientDataJSON'],
+        'authenticatorData' => $assertion['authenticatorData'], 'signature' => $assertion['signature'],
+    ],
+]);
+if ($confirmed['outcome'] !== 'confirmed') {           // confirmation_invalid ($confirmed['confirmationReason']), reservation_expired, …
+    $agents->releaseReservation($reservationId, ['idempotencyKey' => 'transfer-001-release']);
+    return;
+}
+
+// 5. Your tool, then commit (no assertion needed any more); release when the tool fails: the amount comes back.
+try {
+    createTransfer($args);
+} catch (\Throwable $error) {
+    $agents->releaseReservation($reservationId, ['idempotencyKey' => 'transfer-001-release']);
+    throw $error;
+}
+$agents->commitReservation($reservationId, ['amount' => '12500', 'argumentsDigest' => $digest, 'idempotencyKey' => 'transfer-001-commit']);
+```
+
+- The challenge is bound to the hold (amount, currency, action and arguments
+  digest). `confirmReservation()` answers `confirmed` (`userConfirmed: true`; a
+  hold confirmed before answers `confirmed` with `applied: false`),
+  `confirmation_invalid` with `confirmationReason` (see
+  `IDENTITY_AGENT_CONFIRMATION_REASON_CODES`), `reservation_expired`,
+  `reservation_committed` or `reservation_released`; the hold stays open and
+  can still be released. Every step answer (confirm, commit, release) carries
+  `userConfirmed`.
+- A commit of a hold that asks for confirmation and was not confirmed answers
+  `confirmation_required` and the hold stays open; `commitReservation()` also
+  still accepts `confirmation` directly (verified at commit, after your tool
+  ran). A one-step debit (`consume`) of such a mandate is refused with
+  `confirmation_required`. `agent.mandate.userConfirmed` in the verification
+  evidence is true when the mandate itself was confirmed with a passkey.
+- A mandate can be confirmed when it is created:
+  `agentMandates->createConfirmationChallenge($body)` with the exact body you are
+  about to send, then `agentMandates->create($body + ['confirmation' => …])`. A
+  confirmation that is not accepted throws `ApiException` 400
+  `IdentityAgentErrorCode::MANDATE_CONFIRMATION_INVALID`. The mandate then reads
+  `userConfirmation` `['method' => 'passkey', 'confirmed' => true, 'confirmedAt' => …, 'credentialIdHash' => …]`.
+- `agentConfirmationKeys->list(['subject' => …, 'status' => …, 'limit' => …,
+  'cursor' => …])` (the customer id travels in the body) and `revoke($keyId)`.
+  Lunixi does not check attestation.
+- `agentMandates->listReservations($mandateId, ['status' => …, 'limit' => …,
+  'cursor' => …])` lists the holds of a mandate with their state.
+- A mandate limited to one agent actor (`agent.actorId`) refuses a call that
+  does not present that actor (`agent_mismatch`). After a customer's data is
+  erased, a mandate's `subject.hash` is null and `subjectErasedAt` is set.
+
+#### Agent policy and verification records
+
+If you chose an agent policy in the panel (`strict`, `balanced` or `observe`),
+`agents->verify()` answers `recommendation` (`decision` `allow`, `deny` or
+`require_confirmation`, `reasonCodes`, `policy`, `policyVersion`; under
+`observe` the decision is always `allow` and `wouldDecide` says what `strict`
+would recommend). It is advice about this agent call: it never starts or stops
+a payment, it is not a fraud decision, and Lunixi does not act on it (a hold
+made by the call stays held until you commit or release it). Your own rule
+decides.
+
+```php
+$policy = $client->identity()->agents->getPolicy();            // ['policy' => null|[…], 'history' => […]]; read only
+$page = $client->identity()->agents->listVerifications(['recommendation' => 'deny', 'createdFrom' => '2026-12-01T00:00:00Z', 'limit' => 50]);
+$record = $client->identity()->agents->getVerification($page->items()[0]['verificationId']);
+```
+
+`listVerifications()` filters: `classification`, `mandateId`, `action`,
+`recommendation`, `createdFrom`, `createdTo` (inclusive), `limit` (1-100),
+`cursor`. A record holds ids, the classification, reason codes and the
+mandate, hold and recommendation outcomes, never signature headers or customer
+references. A record that is not yours throws `ApiException` 404
+`IdentityAgentErrorCode::VERIFICATION_NOT_FOUND`.
 
 ## Develop
 

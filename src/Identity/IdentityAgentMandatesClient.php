@@ -12,16 +12,19 @@ use Lunixi\Sdk\Exception\ConfigurationException;
 /**
  * Agent mandates — `/api/v1/identity/agent-mandates`, `$client->identity()->agentMandates`.
  *
- *   create   POST /api/v1/identity/agent-mandates
- *   get      GET  /api/v1/identity/agent-mandates/{mandateId}
- *   list     GET  /api/v1/identity/agent-mandates           (keyset: limit, cursor, status)
- *   revoke   POST /api/v1/identity/agent-mandates/{mandateId}/revoke
+ *   create                       POST /api/v1/identity/agent-mandates
+ *   createConfirmationChallenge  POST /api/v1/identity/agent-mandates/confirmation-challenges
+ *   get                          GET  /api/v1/identity/agent-mandates/{mandateId}
+ *   list                         GET  /api/v1/identity/agent-mandates           (keyset: limit, cursor, status)
+ *   listReservations             GET  /api/v1/identity/agent-mandates/{mandateId}/reservations
+ *   revoke                       POST /api/v1/identity/agent-mandates/{mandateId}/revoke
  *
  * A mandate records what a user allowed an agent to do: for which customer
  * (`subject.id`, stored only as a keyed hash), which agent, the amount limits
  * (minor-unit strings) and the validity window. It is evidence; it does not
  * start or stop a payment. Debiting happens through `agents->verify()` with
- * `consume: true`. Another merchant's mandate answers as not found
+ * `consume: true` (or `reserve: true`, then `agents->commitReservation()`).
+ * Another merchant's mandate answers as not found
  * ({@see IdentityAgentErrorCode::MANDATE_NOT_FOUND}, raised as an
  * {@see ApiException} with status 404). API key only.
  */
@@ -41,8 +44,21 @@ final class IdentityAgentMandatesClient
      * `actorId`?), `limits` (`perTransactionMax`, `totalMax` as minor-unit
      * strings, `currency`, `maxCount`?), `scope`? (`productContexts`,
      * `recipientRefs`), `validFrom`?, `validUntil` (ISO 8601 string or
-     * `DateTimeInterface`). Returns the mandate; `documentJws` is present only
-     * when `documentVerifiable` is true.
+     * `DateTimeInterface`), `actions`? (1-50 `['code' => …, 'attributes'? =>
+     * […], 'limits'? => […], 'requiresConfirmation'? => bool]`), `tools`?,
+     * `audience`?, `velocity`? (1-5 `['windowSeconds' => …, 'maxAmount'? => …,
+     * 'maxCount'? => …]`), `confirmationAbove`? (minor-unit string, `"0"`
+     * allowed), `confirmation`? (the user's passkey assertion for a challenge
+     * of {@see createConfirmationChallenge()} made with the same body). A
+     * mandate without `actions`, `tools`, `audience`, `velocity` and
+     * `confirmationAbove` behaves as before; one limited to an agent actor
+     * (`agent.actorId`) refuses a call that does not present that actor
+     * (`agent_mismatch`). Returns the mandate; `documentJws` is present only
+     * when `documentVerifiable` is true. A confirmed mandate reads
+     * `userConfirmation` `method: passkey`, `confirmed: true`, `confirmedAt`,
+     * `credentialIdHash`. A confirmation that is not accepted throws
+     * {@see ApiException} 400 `identity.agent_mandate.confirmation_invalid`
+     * (`details.reason`) and no mandate is created.
      *
      * @param array<string,mixed> $request
      * @return array<string,mixed>
@@ -54,6 +70,46 @@ final class IdentityAgentMandatesClient
         $body = IdentityAgentRequest::createMandateBody($request);
 
         return IdentityAgentResponse::dataOrThrow($this->api->request('POST', self::PATH, $body));
+    }
+
+    /**
+     * A single-use challenge (5 minutes) for the user's passkey prompt, bound to
+     * the create body you are about to send. Pass the exact body of
+     * {@see create()} (a `confirmation` member is not sent). Returns
+     * `challengeId`, `challenge`, `purpose` (`mandate_create`) and `expiresAt`;
+     * then call {@see create()} with the same body plus `confirmation`.
+     *
+     * @param array<string,mixed> $createRequest
+     * @return array<string,mixed>
+     * @throws ConfigurationException when the body would be refused by the gateway.
+     * @throws ApiException
+     */
+    public function createConfirmationChallenge(array $createRequest): array
+    {
+        $body = IdentityAgentRequest::mandateChallengeBody($createRequest);
+
+        return IdentityAgentResponse::dataOrThrow($this->api->request('POST', self::PATH . '/confirmation-challenges', $body));
+    }
+
+    /**
+     * The holds of a mandate, newest first; each row `id`, `status`,
+     * `releaseReason`, `action`, `toolName`, `amount`, `currency`,
+     * `confirmationRequired`, `userConfirmed`, `createdAt`, `expiresAt`,
+     * `committedAt`, `releasedAt`. Filters: `limit` (1-100), `cursor`, `status`
+     * (`reserved`, `committed`, `released`, `expired`).
+     *
+     * @param array{limit?:int, cursor?:string, status?:string} $filters
+     * @throws ConfigurationException when a filter would be refused by the gateway.
+     * @throws ApiException a mandate that is not found: HTTP 404 `identity.agent_mandate.not_found`.
+     */
+    public function listReservations(string $mandateId, array $filters = []): IdentityAgentMandatePage
+    {
+        $path = self::PATH . '/' . rawurlencode(IdentityAgentRequest::mandateId($mandateId)) . '/reservations';
+        $query = IdentityAgentRequest::reservationListQuery($filters);
+        $response = $this->api->request('GET', $path, null, $query === [] ? [] : ['query' => $query]);
+        IdentityAgentResponse::rejectFailure($response);
+
+        return new IdentityAgentMandatePage($response);
     }
 
     /**

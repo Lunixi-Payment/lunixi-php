@@ -10,10 +10,13 @@ use Lunixi\Sdk\Auth\InMemoryTokenStore;
 use Lunixi\Sdk\Auth\TokenManager;
 use Lunixi\Sdk\Configuration;
 use Lunixi\Sdk\Exception\ConfigurationException;
+use Lunixi\Sdk\Fraud\CardPresentValues;
 use Lunixi\Sdk\Fraud\EvaluateRequest;
 use Lunixi\Sdk\Fraud\FraudClient;
 use Lunixi\Sdk\Fraud\FraudDecisionValue;
 use Lunixi\Sdk\Fraud\FraudEvents;
+use Lunixi\Sdk\Fraud\DecisionWarningValues;
+use Lunixi\Sdk\Fraud\HistoryImportValues;
 use Lunixi\Sdk\Fraud\NamedListValues;
 use Lunixi\Sdk\Tests\Support\FakeHttpClient;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -388,5 +391,304 @@ final class FraudClientTest extends TestCase
         $this->assertSame(200, NamedListValues::NAMED_LIST_LIMITS['listsPerMerchant']);
         $this->assertSame(100000, NamedListValues::NAMED_LIST_LIMITS['itemsPerList']);
         $this->assertSame(5000, NamedListValues::NAMED_LIST_LIMITS['itemsPerCall']);
+    }
+
+    private const JOB_ID = '0b9e3c1d-2a4f-4e6b-8c7d-5f1a2b3c4d5e';
+
+    /** @return array<string,mixed> */
+    private static function historyJob(array $extra = []): array
+    {
+        return array_merge([
+            'id' => self::JOB_ID,
+            'status' => 'OPEN',
+            'kinds' => ['events', 'customer_profiles'],
+            'label' => '2025 backfill',
+            'rangeFrom' => '2025-11-01T00:00:00Z',
+            'cutoverAt' => '2026-12-01T00:00:00+03:00',
+            'counters' => [],
+            'lastBatchSeq' => 0,
+        ], $extra);
+    }
+
+    /** @return array<string,mixed> */
+    private static function batchResult(int $batchSeq, int $received, array $rejections = []): array
+    {
+        return ['success' => true, 'data' => [
+            'jobId' => self::JOB_ID, 'kind' => 'events', 'batchSeq' => $batchSeq, 'received' => $received,
+            'inserted' => $received - count($rejections), 'deduplicated' => 0, 'rejected' => count($rejections),
+            'rejections' => $rejections, 'lastBatchSeq' => $batchSeq, 'replayed' => false,
+        ]];
+    }
+
+    public function testEvaluateExposesDecisionWarnings(): void
+    {
+        [$fraud, $http] = $this->make();
+        $http->pushJson(200, ['success' => true, 'data' => [
+            'decision' => 'allow', 'score' => 3, 'traceId' => 'tr_2',
+            'warnings' => [
+                ['code' => 'field_missing', 'field' => 'device.ipAddress', 'affects' => 'network_signals'],
+                'not-an-object',
+            ],
+        ]]);
+        $req = (new EvaluateRequest())->withSubjectType('card_payment');
+
+        $warnings = $fraud->evaluate($req)->warnings();
+
+        $this->assertCount(1, $warnings);
+        $this->assertSame('field_missing', $warnings[0]->code());
+        $this->assertSame('device.ipAddress', $warnings[0]->field());
+        $this->assertSame('network_signals', $warnings[0]->affects());
+
+        $http->pushJson(200, ['success' => true, 'data' => ['decision' => 'allow', 'traceId' => 'tr_3']]);
+        $this->assertSame([], $fraud->evaluate($req)->warnings());
+    }
+
+    public function testHistoryImportsCreateGetAndActionsUseDocumentedPathsAndActor(): void
+    {
+        [$fraud, $http] = $this->make();
+        $base = 'https://gw.example.com/api/v1/fraud/history-imports';
+        $imports = $fraud->historyImports;
+
+        $http->pushJson(201, ['success' => true, 'data' => self::historyJob()]);
+        $job = $imports->create(
+            ['rangeFrom' => '2025-11-01T00:00:00Z', 'kinds' => ['events', 'customer_profiles'], 'label' => '2025 backfill'],
+            'ops.jane',
+            'hist-import-2025-backfill'
+        );
+        $this->assertSame(self::JOB_ID, $job['id']);
+        $call = $http->lastCall();
+        $this->assertSame(['POST', $base], [$call['method'], $call['url']]);
+        $this->assertSame('ops.jane', $call['headers']['X-Actor-Id']);
+        $this->assertSame('hist-import-2025-backfill', $call['headers']['Idempotency-Key']);
+        $this->assertSame(['events', 'customer_profiles'], json_decode((string) $call['body'], true)['kinds']);
+
+        $http->pushJson(200, ['success' => true, 'data' => self::historyJob()]);
+        $imports->get(self::JOB_ID);
+        $this->assertSame(['GET', $base . '/' . self::JOB_ID], [$http->lastCall()['method'], $http->lastCall()['url']]);
+        $this->assertArrayNotHasKey('X-Actor-Id', $http->lastCall()['headers']);
+
+        $actions = ['seal' => 'seal', 'cancel' => 'cancel', 'rollback' => 'rollback', 'retryRebuild' => 'retry-rebuild'];
+        foreach ($actions as $method => $segment) {
+            $http->pushJson(200, ['success' => true, 'data' => self::historyJob(['status' => 'SEALED'])]);
+            $imports->{$method}(self::JOB_ID, 'ops.jane');
+            $call = $http->lastCall();
+            $this->assertSame(['POST', $base . '/' . self::JOB_ID . '/' . $segment], [$call['method'], $call['url']]);
+            $this->assertSame('ops.jane', $call['headers']['X-Actor-Id']);
+            $this->assertNull($call['body']);
+        }
+    }
+
+    public function testHistoryImportsListAndRejectionsReadThePageEnvelope(): void
+    {
+        [$fraud, $http] = $this->make();
+        $base = 'https://gw.example.com/api/v1/fraud/history-imports';
+
+        $http->pushJson(200, [
+            'success' => true,
+            'data' => [self::historyJob()],
+            'pageInfo' => ['hasMore' => true, 'nextCursor' => 'c_2', 'totalCount' => 3],
+        ]);
+        $page = $fraud->historyImports->list(['limit' => 20, 'status' => 'OPEN']);
+        $this->assertSame(self::JOB_ID, $page['items'][0]['id']);
+        $this->assertTrue($page['hasMore']);
+        $this->assertSame('c_2', $page['nextCursor']);
+        $this->assertSame(3, $page['totalCount']);
+        $this->assertSame($base . '?limit=20&status=OPEN', $http->lastCall()['url']);
+
+        $http->pushJson(200, [
+            'success' => true,
+            'data' => [['id' => 'r1', 'kind' => 'labels', 'batchSeq' => 1, 'ref' => 'L-1', 'code' => 'event_not_found']],
+            'pageInfo' => ['hasMore' => false, 'nextCursor' => null],
+        ]);
+        $rejections = $fraud->historyImports->listRejections(self::JOB_ID, ['limit' => 500, 'cursor' => '120']);
+        $this->assertSame('event_not_found', $rejections['items'][0]['code']);
+        $this->assertFalse($rejections['hasMore']);
+        $this->assertNull($rejections['nextCursor']);
+        $this->assertNull($rejections['totalCount']);
+        $this->assertSame($base . '/' . self::JOB_ID . '/rejections?limit=500&cursor=120', $http->lastCall()['url']);
+    }
+
+    public function testHistoryImportBatchesSendBatchSeqAndKindBodyKey(): void
+    {
+        [$fraud, $http] = $this->make();
+        $base = 'https://gw.example.com/api/v1/fraud/history-imports/' . self::JOB_ID;
+        $imports = $fraud->historyImports;
+        $cases = [
+            ['recordEvents', 'events', 'events', ['eventId' => 'e1', 'eventType' => 'payment.authorized']],
+            ['recordLabels', 'labels', 'labels', ['eventId' => 'e1', 'label' => 'fraud', 'labeledAt' => '2026-01-02T10:00:00Z']],
+            ['recordListEntries', 'list-entries', 'entries', ['listType' => 'block', 'dataType' => 'email', 'value' => 'x@example.com']],
+            ['recordCustomerProfiles', 'customer-profiles', 'profiles', [
+                'customerId' => 'C-1',
+                'declaredMonthlyIncome' => ['amount' => '2500000', 'currency' => 'TRY'],
+                'declaredAt' => '2026-01-01T00:00:00+03:00',
+            ]],
+        ];
+        foreach ($cases as [$method, $segment, $key, $row]) {
+            $http->pushJson(200, self::batchResult(4, 1));
+            $result = $imports->{$method}(self::JOB_ID, 4, [$row], 'ops.jane');
+            $this->assertSame(1, $result['received']);
+            $call = $http->lastCall();
+            $this->assertSame(['POST', $base . '/' . $segment], [$call['method'], $call['url']]);
+            $this->assertSame('ops.jane', $call['headers']['X-Actor-Id']);
+            $this->assertSame(['batchSeq' => 4, $key => [$row]], json_decode((string) $call['body'], true));
+        }
+    }
+
+    public function testHistoryImportUploadSplitsRowsIntoNumberedBatches(): void
+    {
+        [$fraud, $http] = $this->make();
+        $rows = array_map(static fn (int $i): array => ['eventId' => "e{$i}"], range(1, 1201));
+        $http->pushJson(200, self::batchResult(3, 500));
+        $http->pushJson(200, self::batchResult(4, 500, [['index' => 7, 'ref' => 'e508', 'code' => 'out_of_range']]));
+        $http->pushJson(200, self::batchResult(5, 201));
+
+        $summary = $fraud->historyImports->upload(self::JOB_ID, 'events', $rows, 'ops.jane', 3);
+
+        $this->assertSame(3, $http->callCount());
+        $this->assertSame(3, $summary['batches']);
+        $this->assertSame(5, $summary['lastBatchSeq']);
+        $this->assertSame(1201, $summary['received']);
+        $this->assertSame(1200, $summary['inserted']);
+        $this->assertSame(1, $summary['rejected']);
+        $this->assertSame([['index' => 7, 'ref' => 'e508', 'code' => 'out_of_range', 'batchSeq' => 4]], $summary['rejections']);
+        $last = json_decode((string) $http->lastCall()['body'], true);
+        $this->assertSame(5, $last['batchSeq']);
+        $this->assertCount(201, $last['events']);
+    }
+
+    #[DataProvider('invalidActors')]
+    public function testHistoryImportWritesRejectInvalidActorBeforeSending(string $actor): void
+    {
+        [$fraud, $http] = $this->make();
+        $this->expectException(ConfigurationException::class);
+        try {
+            $fraud->historyImports->seal(self::JOB_ID, $actor);
+        } finally {
+            $this->assertSame(0, $http->callCount());
+        }
+    }
+
+    public function testHistoryImportsValidateTheContractLocally(): void
+    {
+        [$fraud, $http] = $this->make();
+        $imports = $fraud->historyImports;
+        $job = ['rangeFrom' => '2025-11-01T00:00:00Z'];
+        $profile = ['customerId' => 'C-1', 'declaredAt' => '2026-01-01T00:00:00Z'];
+        $cases = [
+            static fn () => $imports->create([], 'ops.jane'),
+            static fn () => $imports->create(['rangeFrom' => '2025-11-01T00:00:00'], 'ops.jane'),
+            static fn () => $imports->create(array_merge($job, ['cutoverAt' => '2026-12-01']), 'ops.jane'),
+            static fn () => $imports->create(array_merge($job, ['kinds' => []]), 'ops.jane'),
+            static fn () => $imports->create(array_merge($job, ['kinds' => ['payments']]), 'ops.jane'),
+            static fn () => $imports->create(array_merge($job, ['label' => str_repeat('x', 121)]), 'ops.jane'),
+            static fn () => $imports->create(array_merge($job, ['merchantId' => 'm']), 'ops.jane'),
+            static fn () => $imports->get('not-a-uuid'),
+            static fn () => $imports->list(['limit' => 101]),
+            static fn () => $imports->list(['status' => 'open']),
+            static fn () => $imports->list(['page' => 2]),
+            static fn () => $imports->listRejections(self::JOB_ID, ['limit' => 501]),
+            static fn () => $imports->listRejections(self::JOB_ID, ['cursor' => 'abc']),
+            static fn () => $imports->recordEvents(self::JOB_ID, 0, [['eventId' => 'e1']], 'ops.jane'),
+            static fn () => $imports->recordEvents(self::JOB_ID, 2147483648, [['eventId' => 'e1']], 'ops.jane'),
+            static fn () => $imports->recordEvents(self::JOB_ID, 1, [], 'ops.jane'),
+            static fn () => $imports->recordEvents(self::JOB_ID, 1, ['not-an-object'], 'ops.jane'),
+            static fn () => $imports->recordEvents(self::JOB_ID, 1, array_fill(0, 501, ['eventId' => 'e']), 'ops.jane'),
+            static fn () => $imports->recordLabels(self::JOB_ID, 1, [['eventId' => 'e1', 'amount' => '1']], 'ops.jane'),
+            static fn () => $imports->recordListEntries(self::JOB_ID, 1, [['value' => 'x', 'merchantId' => 'm']], 'ops.jane'),
+            static fn () => $imports->recordCustomerProfiles(
+                self::JOB_ID, 1, [array_merge($profile, ['declaredMonthlyIncome' => ['amount' => 2500000, 'currency' => 'TRY']])], 'ops.jane'
+            ),
+            static fn () => $imports->recordCustomerProfiles(
+                self::JOB_ID, 1, [array_merge($profile, ['expectedMonthlyVolume' => ['amount' => '01', 'currency' => 'TRY']])], 'ops.jane'
+            ),
+            static fn () => $imports->recordCustomerProfiles(
+                self::JOB_ID, 1, [array_merge($profile, ['expectedMonthlyVolume' => ['amount' => '100', 'currency' => '']])], 'ops.jane'
+            ),
+            static fn () => $imports->upload(self::JOB_ID, 'payments', [['eventId' => 'e1']], 'ops.jane'),
+            static fn () => $imports->upload(self::JOB_ID, 'events', [], 'ops.jane'),
+            static fn () => $imports->upload(self::JOB_ID, 'events', [['eventId' => 'e1']], 'ops.jane', 0),
+        ];
+        foreach ($cases as $index => $case) {
+            try {
+                $case();
+                $this->fail("case {$index}: expected ConfigurationException");
+            } catch (ConfigurationException $e) {
+                $this->assertNotSame('', $e->getMessage());
+            }
+        }
+        $this->assertSame(0, $http->callCount());
+    }
+
+    public function testHistoryImportAndWarningValuesMatchTheGatewayContract(): void
+    {
+        $this->assertSame(['events', 'labels', 'list_entries', 'customer_profiles'], HistoryImportValues::HISTORY_IMPORT_KINDS);
+        $this->assertSame(
+            ['OPEN', 'SEALED', 'REBUILDING', 'DONE', 'FAILED', 'CANCELLED', 'ROLLED_BACK'],
+            HistoryImportValues::HISTORY_IMPORT_STATUSES
+        );
+        $this->assertSame(['fraud', 'legit', 'loss_non_fraud'], HistoryImportValues::HISTORY_IMPORT_LABEL_OUTCOMES);
+        $this->assertSame(['block', 'trusted'], HistoryImportValues::HISTORY_IMPORT_LIST_TYPES);
+        $this->assertSame(500, HistoryImportValues::HISTORY_IMPORT_LIMITS['eventsPerBatch']);
+        $this->assertSame(1000, HistoryImportValues::HISTORY_IMPORT_LIMITS['customerProfilesPerBatch']);
+        $this->assertSame(2147483647, HistoryImportValues::HISTORY_IMPORT_LIMITS['batchSeqMax']);
+        $this->assertSame(1, preg_match(HistoryImportValues::HISTORY_IMPORT_TIMESTAMP_PATTERN, '2026-01-01T00:00:00.123+0300'));
+        $this->assertSame(0, preg_match(HistoryImportValues::HISTORY_IMPORT_TIMESTAMP_PATTERN, '2026-01-01T00:00:00'));
+        $this->assertSame(['field_missing'], DecisionWarningValues::FRAUD_DECISION_WARNING_CODES);
+        $this->assertCount(7, DecisionWarningValues::FRAUD_DECISION_WARNING_AFFECTS);
+    }
+
+    public function testCardPresentEvaluateSendsPointOfSale(): void
+    {
+        [$fraud, $http] = $this->make();
+        $http->pushJson(200, ['success' => true, 'data' => ['decision' => 'allow', 'traceId' => 'tr_pos']]);
+        $pointOfSale = [
+            'terminalId' => 'T-0042',
+            'terminalLocation' => ['country' => 'TR', 'city' => 'Istanbul'],
+            'entryMode' => 'contactless',
+            'cardholderVerification' => 'none',
+            'original' => ['paymentId' => 'pay_1', 'amount' => '125000', 'currency' => 'TRY'],
+        ];
+        $req = (new EvaluateRequest())
+            ->withChannel(CardPresentValues::CARD_PRESENT_CHANNEL)
+            ->withOperationKind('pos_refund')
+            ->withPayment(['amount' => '125000', 'currency' => 'TRY', 'cardFingerprint' => 'fp_abc'])
+            ->withPointOfSale($pointOfSale);
+        $fraud->evaluate($req);
+
+        $body = json_decode((string) $http->lastCall()['body'], true);
+        $this->assertSame('card_present', $body['channel']);
+        $this->assertSame('pos_refund', $body['operationKind']);
+        $this->assertSame($pointOfSale, $body['pointOfSale']);
+    }
+
+    /** @return array<string, array{0: array<string,mixed>}> */
+    public static function unknownPointOfSaleKeys(): array
+    {
+        return [
+            'top level' => [['cardNumber' => '4111']],
+            'location' => [['terminalLocation' => ['street' => 'x']]],
+            'original' => [['original' => ['pan' => 'x']]],
+            'location as list' => [['terminalLocation' => ['TR']]],
+        ];
+    }
+
+    /** @param array<string,mixed> $pointOfSale */
+    #[DataProvider('unknownPointOfSaleKeys')]
+    public function testPointOfSaleRejectsUnknownKeysLocally(array $pointOfSale): void
+    {
+        $this->expectException(ConfigurationException::class);
+        (new EvaluateRequest())->withPointOfSale($pointOfSale);
+    }
+
+    public function testCardPresentValuesMatchTheGateway(): void
+    {
+        $this->assertSame('card_present', CardPresentValues::CARD_PRESENT_CHANNEL);
+        $this->assertCount(6, CardPresentValues::POS_OPERATION_KINDS);
+        $this->assertCount(11, CardPresentValues::POS_CONTEXT_EVENT_TYPES);
+        $this->assertSame(
+            array_merge(CardPresentValues::POS_TERMINAL_EVENT_TYPES, CardPresentValues::POS_CASHIER_EVENT_TYPES, [CardPresentValues::POS_SETTLEMENT_EVENT_TYPE]),
+            CardPresentValues::POS_CONTEXT_EVENT_TYPES
+        );
+        $this->assertSame(['chip', 'contactless', 'swipe', 'manual', 'qr', 'other'], CardPresentValues::POS_ENTRY_MODES);
     }
 }

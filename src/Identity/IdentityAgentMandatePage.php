@@ -7,7 +7,9 @@ namespace Lunixi\Sdk\Identity;
 use Lunixi\Sdk\Http\Envelope;
 
 /**
- * One page of `agentMandates->list()`, newest first.
+ * One page of an agent list, newest first: `agentMandates->list()`,
+ * `agentMandates->listReservations()`, `agentConfirmationKeys->list()` and
+ * `agents->listVerifications()`.
  *
  * The gateway answers `data` as the row list with the envelope's `pageInfo`
  * (`hasMore`, `nextCursor`, `totalCount`) beside it. Pass {@see nextCursor()}
@@ -48,7 +50,7 @@ final class IdentityAgentMandatePage
         $this->totalCount = is_int($total) ? $total : null;
     }
 
-    /** @return array<int,array<string,mixed>> The mandates of this page. */
+    /** @return array<int,array<string,mixed>> The rows of this page. */
     public function items(): array
     {
         return $this->items;

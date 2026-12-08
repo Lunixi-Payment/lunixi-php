@@ -341,6 +341,15 @@ final class IdentityAgentClientTest extends TestCase
             'message' => 'Agent mandate not found.',
             'meta' => ['statusCode' => 404],
         ];
+        $http->pushJson(404, $notFound);
+        try {
+            $identity->agentMandates->get(self::MANDATE_ID);
+            $this->fail('get must raise a not-found mandate (HTTP 404).');
+        } catch (ApiException $error) {
+            $this->assertSame(404, $error->getStatusCode());
+            $this->assertSame(IdentityAgentErrorCode::MANDATE_NOT_FOUND, $error->getErrorCode());
+        }
+        // An HTTP 200 envelope with success: false is raised the same way.
         foreach (['get', 'revoke', 'list'] as $operation) {
             $http->pushJson(200, $notFound);
             try {
@@ -355,5 +364,264 @@ final class IdentityAgentClientTest extends TestCase
                 $this->assertSame(IdentityAgentErrorCode::MANDATE_NOT_FOUND, $error->getErrorCode(), $operation);
             }
         }
+    }
+
+    private const RESERVATION_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+    private const DIGEST = 'sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a';
+
+    /** @return array<string,mixed> */
+    private static function scopedMandateRequest(array $extra = []): array
+    {
+        return array_merge([
+            'subject' => ['type' => 'account', 'id' => 'customer-001'],
+            'agent' => ['issuerId' => 'agent.example'],
+            'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
+            'validUntil' => '2027-01-08T00:00:00Z',
+        ], $extra);
+    }
+
+    public function testVerifySendsReserveActionDigestAndScopeContext(): void
+    {
+        [$identity, $http] = $this->make();
+        $reservation = [
+            'requested' => true, 'performed' => true, 'outcome' => 'allowed', 'reservationId' => self::RESERVATION_ID,
+            'expiresAt' => '2026-12-08T10:05:00.000Z', 'reservationStatus' => 'reserved', 'status' => 'active', 'availableTotal' => '187500',
+        ];
+        $http->pushJson(200, ['success' => true, 'data' => self::verification(['mandateReservation' => $reservation])]);
+
+        $context = [
+            'toolName' => 'create_transfer', 'recipientRef' => 'TR000000000000000000000001', 'accountRef' => 'account-001',
+            'lookbackDays' => 0, 'instrumentRef' => 'card-001', 'institutionRef' => 'institution-001',
+        ];
+        $result = $identity->agents->verify([
+            'agentProof' => ['httpSignature' => self::SIGNATURE],
+            'surface' => 'mcp',
+            'idempotencyKey' => 'agk_test-0101',
+            'mandateId' => self::MANDATE_ID,
+            'amount' => '12500',
+            'currency' => 'TRY',
+            'subjectRef' => 'customer-001',
+            'context' => $context,
+            'reserve' => true,
+            'reserveTtlSeconds' => 120,
+            'action' => 'transfer.fast',
+            'argumentsDigest' => self::DIGEST,
+        ]);
+
+        $this->assertSame(self::RESERVATION_ID, $result['mandateReservation']['reservationId']);
+        $body = self::bodyOf($http->lastCall());
+        $this->assertTrue($body['reserve']);
+        $this->assertSame(120, $body['reserveTtlSeconds']);
+        $this->assertSame('transfer.fast', $body['action']);
+        $this->assertSame(self::DIGEST, $body['argumentsDigest']);
+        $this->assertArrayNotHasKey('consume', $body);
+        $this->assertSame($context, $body['context']);
+    }
+
+    public function testVerifyAcceptsMandateIdWithoutAmountWhenActionIsGiven(): void
+    {
+        [$identity, $http] = $this->make();
+        $http->pushJson(200, ['success' => true, 'data' => self::verification()]);
+        $identity->agents->verify(['surface' => 'api', 'idempotencyKey' => 'agk_test-0102', 'mandateId' => self::MANDATE_ID, 'action' => 'account.balance_read']);
+        $this->assertArrayNotHasKey('amount', self::bodyOf($http->lastCall()));
+
+        $http->pushJson(200, ['success' => true, 'data' => self::verification()]);
+        $identity->agents->verify(['surface' => 'api', 'idempotencyKey' => 'agk_test-0103', 'mandateId' => self::MANDATE_ID, 'action' => 'custom:loyalty.redeem']);
+        $this->assertSame('custom:loyalty.redeem', self::bodyOf($http->lastCall())['action']);
+    }
+
+    public function testVerifyRefusesBadReserveActionDigestAndContextBeforeSending(): void
+    {
+        [$identity, $http] = $this->make();
+        $agents = $identity->agents;
+        $base = ['surface' => 'mcp', 'idempotencyKey' => 'agk_test-0104'];
+
+        self::refuses(fn () => $agents->verify($base + ['reserve' => true, 'consume' => true]), 'reserve and consume cannot both be true');
+        self::refuses(fn () => $agents->verify($base + ['reserveTtlSeconds' => 60]), 'reserveTtlSeconds is only accepted with reserve');
+        self::refuses(fn () => $agents->verify($base + ['reserve' => false, 'reserveTtlSeconds' => 60]), 'only accepted with reserve');
+        self::refuses(fn () => $agents->verify($base + ['reserve' => true, 'reserveTtlSeconds' => 9]), 'reserveTtlSeconds must be an integer from 10 to 900');
+        self::refuses(fn () => $agents->verify($base + ['reserve' => true, 'reserveTtlSeconds' => 901]), 'from 10 to 900');
+        self::refuses(fn () => $agents->verify($base + ['reserve' => true, 'reserveTtlSeconds' => 30.0]), 'from 10 to 900');
+        self::refuses(fn () => $agents->verify($base + ['reserve' => 'yes']), 'reserve must be a boolean');
+        self::refuses(fn () => $agents->verify($base + ['action' => 'Transfer.Fast']), 'action has an invalid format');
+        self::refuses(fn () => $agents->verify($base + ['action' => 'transfer']), 'action has an invalid format');
+        self::refuses(fn () => $agents->verify($base + ['action' => 'custom:']), 'action has an invalid format');
+        self::refuses(fn () => $agents->verify($base + ['argumentsDigest' => 'sha256:' . str_repeat('0A', 32)]), 'argumentsDigest has an invalid format');
+        self::refuses(fn () => $agents->verify($base + ['argumentsDigest' => "sha256:" . str_repeat('0a', 32) . "\n"]), 'argumentsDigest has an invalid format');
+        self::refuses(fn () => $agents->verify($base + ['mandateId' => self::MANDATE_ID]), 'amount is required with mandateId unless action is given');
+        self::refuses(fn () => $agents->verify($base + ['action' => 'transfer.fast', 'amount' => '100']), 'amount and currency go together');
+        self::refuses(fn () => $agents->verify($base + ['context' => ['lookbackDays' => 3661]]), 'context.lookbackDays must be an integer from 0 to 3660');
+        self::refuses(fn () => $agents->verify($base + ['context' => ['lookbackDays' => '30']]), 'context.lookbackDays');
+        self::refuses(fn () => $agents->verify($base + ['context' => ['accountRef' => ' account-001']]), 'context.accountRef has an invalid format');
+        self::refuses(fn () => $agents->verify($base + ['context' => ['instrumentRef' => str_repeat('x', 257)]]), 'context.instrumentRef is longer than 256');
+        self::refuses(fn () => $agents->verify($base + ['context' => ['institutionRef' => 42]]), 'context.institutionRef must be a string');
+        self::refuses(fn () => $agents->verify($base + ['context' => ['merchantRef' => 'x']]), 'context does not accept merchantRef');
+        $this->assertSame(0, $http->callCount());
+    }
+
+    public function testCommitAndReleaseReservationPostToTheReservationRoutes(): void
+    {
+        [$identity, $http] = $this->make();
+        $step = [
+            'mandateId' => self::MANDATE_ID, 'reservationId' => self::RESERVATION_ID, 'outcome' => 'committed', 'applied' => true,
+            'replayed' => false, 'reservationStatus' => 'committed', 'status' => 'active', 'consumedTotal' => '12500',
+            'consumedCount' => 1, 'availableTotal' => '187500',
+        ];
+        $http->pushJson(200, ['success' => true, 'code' => 'identity.agent_mandate.reservation_committed', 'data' => $step]);
+        $committed = $identity->agents->commitReservation(self::RESERVATION_ID, [
+            'amount' => '12500', 'argumentsDigest' => self::DIGEST, 'idempotencyKey' => 'commit-test-0001',
+        ]);
+        $this->assertTrue($committed['applied']);
+        $call = $http->lastCall();
+        $this->assertSame(['POST', self::BASE . '/api/v1/identity/agents/reservations/' . self::RESERVATION_ID . '/commit'], [$call['method'], $call['url']]);
+        $this->assertSame(['amount' => '12500', 'argumentsDigest' => self::DIGEST, 'idempotencyKey' => 'commit-test-0001'], self::bodyOf($call));
+        $this->assertArrayNotHasKey('Idempotency-Key', $call['headers']);
+
+        $http->pushJson(200, ['success' => true, 'code' => 'identity.agent_mandate.release_rejected', 'data' => array_merge($step, [
+            'outcome' => 'reservation_committed', 'applied' => false,
+        ])]);
+        $released = $identity->agents->releaseReservation(self::RESERVATION_ID, ['idempotencyKey' => 'release-test-0001']);
+        $this->assertFalse($released['applied']);
+        $this->assertSame('reservation_committed', $released['outcome']);
+        $this->assertSame(self::BASE . '/api/v1/identity/agents/reservations/' . self::RESERVATION_ID . '/release', $http->lastCall()['url']);
+        $this->assertSame(['idempotencyKey' => 'release-test-0001'], self::bodyOf($http->lastCall()));
+
+        $http->pushJson(200, ['success' => true, 'data' => $step]);
+        $identity->agents->commitReservation(self::RESERVATION_ID, ['idempotencyKey' => 'commit-test-0002']);
+        $this->assertSame(['idempotencyKey' => 'commit-test-0002'], self::bodyOf($http->lastCall()));
+    }
+
+    public function testCommitAndReleaseRefuseBadInputBeforeSending(): void
+    {
+        [$identity, $http] = $this->make();
+        $agents = $identity->agents;
+        $id = self::RESERVATION_ID;
+
+        self::refuses(fn () => $agents->commitReservation('not-a-uuid', ['idempotencyKey' => 'commit-test-0003']), 'reservationId must be a UUID');
+        self::refuses(fn () => $agents->commitReservation($id, []), 'idempotencyKey is required');
+        self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0004', 'amount' => 12500]), 'canonical minor-unit');
+        self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0005', 'amount' => '0']), 'amount must be a positive');
+        self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0006', 'argumentsDigest' => 'md5:00']), 'argumentsDigest has an invalid format');
+        self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0007', 'currency' => 'TRY']), 'does not accept currency');
+        self::refuses(fn () => $agents->releaseReservation($id, ['idempotencyKey' => 'short']), 'idempotencyKey has an invalid format');
+        self::refuses(fn () => $agents->releaseReservation($id, ['idempotencyKey' => 'release-test-0002', 'amount' => '1']), 'does not accept amount');
+        $this->assertSame(0, $http->callCount());
+    }
+
+    public function testAReservationThatIsNotFoundThrowsApiException(): void
+    {
+        [$identity, $http] = $this->make();
+        $notFound = [
+            'success' => false,
+            'code' => 'identity.agent_mandate.reservation_not_found',
+            'message' => 'Agent mandate reservation not found.',
+            'meta' => ['statusCode' => 404],
+        ];
+        foreach ([404, 200] as $status) {
+            $http->pushJson($status, $notFound);
+            try {
+                $identity->agents->commitReservation(self::RESERVATION_ID, ['idempotencyKey' => 'commit-test-0008']);
+                $this->fail('commitReservation must raise a not-found reservation.');
+            } catch (ApiException $error) {
+                $this->assertSame(404, $error->getStatusCode(), (string) $status);
+                $this->assertSame(IdentityAgentErrorCode::RESERVATION_NOT_FOUND, $error->getErrorCode(), (string) $status);
+            }
+        }
+    }
+
+    public function testCreateMandateSendsActionsToolsAudienceVelocityAndConfirmationAbove(): void
+    {
+        [$identity, $http] = $this->make();
+        $http->pushJson(200, ['success' => true, 'data' => self::mandate(['actionCatalogVersion' => 1])]);
+        $actions = [
+            [
+                'code' => 'transfer.fast',
+                'limits' => [
+                    'perTransactionMax' => '25000', 'totalMax' => '100000', 'maxCount' => 20,
+                    'allowList' => ['recipientRefs' => ['TR000000000000000000000001'], 'institutionRefs' => ['institution-001']],
+                ],
+                'requiresConfirmation' => true,
+            ],
+            ['code' => 'account.transactions_read', 'limits' => ['dataScope' => ['accountRefs' => ['account-001'], 'lookbackDays' => 90]]],
+            ['code' => 'custom:loyalty.redeem', 'attributes' => ['nature' => 'commitment', 'limitForms' => ['count'], 'risk' => 'low', 'reversible' => true]],
+        ];
+        $velocity = [['windowSeconds' => 86400, 'maxAmount' => '100000', 'maxCount' => 10], ['windowSeconds' => 60, 'maxCount' => 2]];
+
+        $identity->agentMandates->create(self::scopedMandateRequest([
+            'actions' => $actions,
+            'tools' => ['create_transfer', 'read_transactions'],
+            'audience' => 'mcp.example.com',
+            'velocity' => $velocity,
+            'confirmationAbove' => '0',
+        ]));
+
+        $body = self::bodyOf($http->lastCall());
+        $this->assertSame($actions, $body['actions']);
+        $this->assertSame(['create_transfer', 'read_transactions'], $body['tools']);
+        $this->assertSame('mcp.example.com', $body['audience']);
+        $this->assertSame($velocity, $body['velocity']);
+        $this->assertSame('0', $body['confirmationAbove']);
+        $this->assertStringContainsString('"maxAmount":"100000"', (string) $http->lastCall()['body']);
+    }
+
+    public function testCreateMandateRefusesBadScopeFieldsBeforeSending(): void
+    {
+        [$identity, $http] = $this->make();
+        $mandates = $identity->agentMandates;
+        $create = fn (array $extra) => fn () => $mandates->create(self::scopedMandateRequest($extra));
+        $many = [];
+        for ($index = 0; $index < 51; $index++) {
+            $many[] = ['code' => 'custom:a' . $index];
+        }
+
+        self::refuses($create(['actions' => []]), 'actions must be a list of 1 to 50 entries');
+        self::refuses($create(['actions' => $many]), 'actions must be a list of 1 to 50');
+        self::refuses($create(['actions' => [[]]]), 'actions[0].code is required');
+        self::refuses($create(['actions' => [['code' => 'Transfer.fast']]]), 'actions[0].code has an invalid format');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast'], ['code' => 'transfer.fast']]]), 'actions[1].code is listed twice');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast', 'scope' => []]]]), 'actions[0] does not accept scope');
+        self::refuses($create(['actions' => [['code' => 'custom:x', 'attributes' => ['nature' => 'gift']]]]), 'actions[0].attributes.nature must be one of');
+        self::refuses($create(['actions' => [['code' => 'custom:x', 'attributes' => ['limitForms' => []]]]]), 'actions[0].attributes.limitForms must be a list of 1 to 4');
+        self::refuses($create(['actions' => [['code' => 'custom:x', 'attributes' => ['limitForms' => ['time']]]]]), 'limitForms[0] must be one of');
+        self::refuses($create(['actions' => [['code' => 'custom:x', 'attributes' => ['risk' => 'extreme']]]]), 'attributes.risk must be one of');
+        self::refuses($create(['actions' => [['code' => 'custom:x', 'attributes' => ['reversible' => 'no']]]]), 'attributes.reversible must be a boolean');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast', 'limits' => ['perTransactionMax' => 100]]]]), 'canonical minor-unit');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast', 'limits' => ['perTransactionMax' => '300', 'totalMax' => '200']]]]), 'cannot exceed');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast', 'limits' => ['maxCount' => 0]]]]), 'limits.maxCount must be an integer from 1 to 1000000');
+        self::refuses($create(['actions' => [['code' => 'account.balance_read', 'limits' => ['dataScope' => []]]]]), 'dataScope needs accountRefs or lookbackDays');
+        self::refuses($create(['actions' => [['code' => 'account.balance_read', 'limits' => ['dataScope' => ['lookbackDays' => 0]]]]]), 'lookbackDays must be an integer from 1 to 3660');
+        self::refuses($create(['actions' => [['code' => 'account.balance_read', 'limits' => ['dataScope' => ['accountRefs' => []]]]]]), 'accountRefs must be a list of 1 to 50');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast', 'limits' => ['allowList' => []]]]]), 'allowList needs recipientRefs');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast', 'limits' => ['allowList' => ['recipientRefs' => [' x']]]]]]), 'recipientRefs[0] has an invalid format');
+        self::refuses($create(['actions' => [['code' => 'transfer.fast', 'requiresConfirmation' => 1]]]), 'requiresConfirmation must be a boolean');
+        self::refuses($create(['tools' => []]), 'tools must be a list of 1 to 50 entries');
+        self::refuses($create(['tools' => ['bad tool']]), 'tools[0] has an invalid format');
+        self::refuses($create(['audience' => str_repeat('a', 261)]), 'audience is longer than 260');
+        self::refuses($create(['velocity' => []]), 'velocity must be a list of 1 to 5 entries');
+        self::refuses($create(['velocity' => [['windowSeconds' => 59, 'maxCount' => 1]]]), 'windowSeconds must be an integer from 60 to 2678400');
+        self::refuses($create(['velocity' => [['windowSeconds' => 2678401, 'maxCount' => 1]]]), 'from 60 to 2678400');
+        self::refuses($create(['velocity' => [['windowSeconds' => 3600]]]), 'velocity[0] needs maxAmount or maxCount');
+        self::refuses($create(['velocity' => [['windowSeconds' => 3600, 'maxCount' => 1], ['windowSeconds' => 3600, 'maxCount' => 2]]]), 'velocity[1].windowSeconds is listed twice');
+        self::refuses($create(['velocity' => [['windowSeconds' => 3600, 'maxAmount' => 100]]]), 'canonical minor-unit');
+        self::refuses($create(['confirmationAbove' => 0]), 'confirmationAbove must be a canonical minor-unit');
+        self::refuses($create(['confirmationAbove' => '-1']), 'confirmationAbove must be a canonical minor-unit');
+        self::refuses($create(['confirmationAbove' => '01']), 'confirmationAbove must be a canonical minor-unit');
+        $this->assertSame(0, $http->callCount());
+    }
+
+    public function testActionCatalogConstants(): void
+    {
+        $this->assertSame(1, IdentityAgentValues::IDENTITY_AGENT_ACTION_CATALOG_VERSION);
+        $this->assertCount(13, IdentityAgentValues::IDENTITY_AGENT_ACTION_FAMILIES);
+        $this->assertCount(70, IdentityAgentValues::IDENTITY_AGENT_ACTIONS);
+        $this->assertCount(70, array_unique(IdentityAgentValues::IDENTITY_AGENT_ACTIONS));
+        $this->assertSame('account.balance_read', IdentityAgentValues::IDENTITY_AGENT_ACTIONS[0]);
+        $this->assertSame('support.document_request', IdentityAgentValues::IDENTITY_AGENT_ACTIONS[69]);
+        foreach (IdentityAgentValues::IDENTITY_AGENT_ACTIONS as $code) {
+            $this->assertContains(explode('.', $code)[0], IdentityAgentValues::IDENTITY_AGENT_ACTION_FAMILIES, $code);
+        }
+        $this->assertSame(['money_movement', 'commitment', 'setting_change', 'data_read'], IdentityAgentValues::IDENTITY_AGENT_ACTION_NATURES);
+        $this->assertSame(['amount', 'count', 'data_scope', 'allow_list'], IdentityAgentValues::IDENTITY_AGENT_ACTION_LIMIT_FORMS);
+        $this->assertSame(['low', 'medium', 'high'], IdentityAgentValues::IDENTITY_AGENT_ACTION_RISKS);
     }
 }

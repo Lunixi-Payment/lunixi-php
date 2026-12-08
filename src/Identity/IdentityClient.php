@@ -22,7 +22,8 @@ use Lunixi\Sdk\ApiClient;
  * than one account shares the device ("one person, many accounts").
  *
  * `agents` verifies an agent that called your API or MCP tool without a
- * browser; `agentMandates` records what a user allowed an agent to do. Both
+ * browser; `agentMandates` records what a user allowed an agent to do;
+ * `agentConfirmationKeys` holds the passkeys your users confirm with. They
  * accept an API key only.
  */
 final class IdentityClient
@@ -37,11 +38,15 @@ final class IdentityClient
     /** Agent mandates (`/api/v1/identity/agent-mandates`). */
     public IdentityAgentMandatesClient $agentMandates;
 
+    /** User confirmation keys (`/api/v1/identity/agent-confirmation-keys`). */
+    public IdentityAgentConfirmationKeysClient $agentConfirmationKeys;
+
     public function __construct(ApiClient $api)
     {
         $this->api = $api;
         $this->agents = new IdentityAgentsClient($api);
         $this->agentMandates = new IdentityAgentMandatesClient($api);
+        $this->agentConfirmationKeys = new IdentityAgentConfirmationKeysClient($api);
     }
 
     public function analyzeSync(AnalyzeRequest $request): IdentityDecision

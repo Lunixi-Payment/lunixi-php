@@ -10,11 +10,14 @@ use Lunixi\Sdk\Http\Envelope;
 /**
  * Answer reading of the agent routes.
  *
- * They can answer HTTP 200 with `success: false` (a mandate that is not
- * found: `code` `identity.agent_mandate.not_found`, `meta.statusCode` 404).
- * That is raised as an {@see ApiException} carrying that status and code
- * instead of returning an empty value. Same rule as the Node SDK
- * `rejectFailure`.
+ * A mandate, reservation, confirmation key or verification record that is
+ * not found answers HTTP 404 (`code` `identity.agent_mandate.not_found`,
+ * `identity.agent_mandate.reservation_not_found`,
+ * `identity.agent_confirmation_key.not_found`, `identity.agent_verification.not_found`),
+ * which the transport raises as an {@see ApiException}. An envelope with
+ * `success: false` that still arrives with HTTP 200 is raised the same way
+ * (status from `meta.statusCode`) instead of returning an empty value. Same
+ * rule as the Node SDK `rejectFailure`.
  *
  * @internal
  */

@@ -66,6 +66,34 @@ final class FraudDecision
         return self::stringList($this->data['tags'] ?? []);
     }
 
+    /**
+     * Request fields that were missing and the check family that is weaker
+     * without each (evaluate responses; empty when nothing is missing).
+     * Informational only: a warning never changes the decision.
+     *
+     * @return list<FraudDecisionWarning>
+     */
+    public function warnings(): array
+    {
+        $rows = $this->data['warnings'] ?? null;
+        if (!is_array($rows)) {
+            return [];
+        }
+        $warnings = [];
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $warnings[] = new FraudDecisionWarning(
+                is_string($row['code'] ?? null) ? $row['code'] : '',
+                is_string($row['field'] ?? null) ? $row['field'] : '',
+                is_string($row['affects'] ?? null) ? $row['affects'] : ''
+            );
+        }
+
+        return $warnings;
+    }
+
     public function latencyMs(): int
     {
         return (int) ($this->data['latencyMs'] ?? 0);
