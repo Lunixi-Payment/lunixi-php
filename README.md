@@ -1307,6 +1307,54 @@ $lead = $insurance->createLead([
 
 See [`samples/10-insurance/`](samples/10-insurance/).
 
+### Agents calling your API or MCP tools (identity)
+
+When an AI agent calls your API or a tool of your own MCP server there is no
+browser. `$client->identity()->agents->verify()` checks the agent's HTTP
+message signature that reached your server and, optionally, an agent mandate:
+what the customer allowed the agent to do. The answer is evidence; your own
+rule decides. Both surfaces take an API key only.
+
+```php
+// Once: the customer allows an agent to pay up to TRY 500 per payment, TRY 2,000 in total.
+$mandate = $client->identity()->agentMandates->create([
+    'subject' => ['type' => 'account', 'id' => 'customer-42'],       // your customer id, stored as a keyed hash
+    'agent' => ['issuerId' => 'agent.example', 'actorId' => 'assistant-01'],
+    'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
+    'validUntil' => '2027-01-08T00:00:00Z',
+]);
+
+// Per call: forward the signature headers exactly as received.
+$evidence = $client->identity()->agents->verify([
+    'agentProof' => ['httpSignature' => [
+        'signature' => $signature, 'signatureInput' => $signatureInput, 'signatureAgent' => $signatureAgent,
+        'method' => 'POST', 'authority' => 'shop.example.com', 'path' => '/mcp',
+    ]],
+    'surface' => 'mcp',
+    'idempotencyKey' => 'order-42-attempt-1',
+    'mandateId' => $mandate['id'], 'amount' => '12500', 'currency' => 'TRY', 'subjectRef' => 'customer-42',
+    'consume' => true,
+]);
+// $evidence['agent']['classification']: verified_agent, verification_failed, none, ...
+```
+
+- Only an HTTP message signature is accepted as proof; `agentProof.botTrust`
+  is refused before sending. An agent that cannot be verified is an answer
+  (`verification_failed` or `none`), not an exception.
+- The idempotency key is a body field (`idempotencyKey`, 8-128 characters), not
+  a header. The same key returns the first answer (`replayed: true`) and never
+  debits a mandate twice; the same key with another request is 409
+  `identity.agent_verify.idempotency_conflict`.
+- Amounts and limits are minor-unit strings (`'12500'`); `mandateId` needs
+  `amount`, and `amount` goes with `currency`.
+- `proof.token` and the mandate's `documentJws` are returned only when
+  `proof.verifiable` / `documentVerifiable` is true.
+- Mandates: `agentMandates->get($id)`, `list(['status' => …, 'limit' => …,
+  'cursor' => …])` (an `IdentityAgentMandatePage`), `iterate()`,
+  `revoke($id, ['reason' => …])`. A mandate that is not found (or not yours)
+  throws `ApiException` with status 404 and code
+  `IdentityAgentErrorCode::MANDATE_NOT_FOUND`.
+
 ## Develop
 
 ```bash

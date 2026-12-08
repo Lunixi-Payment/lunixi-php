@@ -20,6 +20,10 @@ use Lunixi\Sdk\ApiClient;
  * Typical WP flow: the browser SDK collects the fingerprint and produces a
  * traceId; the WP backend calls accountLinks(traceId) and blocks/flags when more
  * than one account shares the device ("one person, many accounts").
+ *
+ * `agents` verifies an agent that called your API or MCP tool without a
+ * browser; `agentMandates` records what a user allowed an agent to do. Both
+ * accept an API key only.
  */
 final class IdentityClient
 {
@@ -27,9 +31,17 @@ final class IdentityClient
 
     private ApiClient $api;
 
+    /** Agent verification without a browser (`POST /api/v1/identity/agents/verify`). */
+    public IdentityAgentsClient $agents;
+
+    /** Agent mandates (`/api/v1/identity/agent-mandates`). */
+    public IdentityAgentMandatesClient $agentMandates;
+
     public function __construct(ApiClient $api)
     {
         $this->api = $api;
+        $this->agents = new IdentityAgentsClient($api);
+        $this->agentMandates = new IdentityAgentMandatesClient($api);
     }
 
     public function analyzeSync(AnalyzeRequest $request): IdentityDecision

@@ -58,3 +58,15 @@ targetRules = ["generic-api-key"]
 paths = ['''(?:^|/)tests/PhysicalPos/fixtures/physical-pos-parity\.json$''']
 regexTarget = "line"
 regexes = ['''\A\s*\Q"key": "7b0c6a1e-2f8d-4c55-9a51-3f0e8d1c2a90",\E\s*\z'''] # gitleaks:allow
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Exact reviewed synthetic ES256 proof token (header alg ES256, empty payload, signature sig) in the identity agent test only"
+condition = "AND"
+regexTarget = "secret"
+paths = ["(^|[/\\\\])tests[/\\\\]Identity[/\\\\]IdentityAgentClientTest\\.php\\z"]
+regexes = [
+  "\\AeyJhbGciOiJFUzI1NiJ9\\.e30\\.c2ln\\z",
+]

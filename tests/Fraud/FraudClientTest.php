@@ -14,6 +14,7 @@ use Lunixi\Sdk\Fraud\EvaluateRequest;
 use Lunixi\Sdk\Fraud\FraudClient;
 use Lunixi\Sdk\Fraud\FraudDecisionValue;
 use Lunixi\Sdk\Fraud\FraudEvents;
+use Lunixi\Sdk\Fraud\NamedListValues;
 use Lunixi\Sdk\Tests\Support\FakeHttpClient;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -233,5 +234,159 @@ final class FraudClientTest extends TestCase
                 $this->assertNotSame('', $e->getMessage());
             }
         }
+    }
+    private const LIST_ID = '6c1f0e2a-8b4d-4f3e-9a7c-1d2e3f4a5b6c';
+
+    /** @return array<string,mixed> */
+    private static function namedListView(array $extra = []): array
+    {
+        return array_merge([
+            'id' => self::LIST_ID,
+            'slug' => 'vip_customers',
+            'reference' => '@list:vip_customers',
+            'label' => 'VIP customers',
+            'valueKind' => 'customer_id',
+            'scope' => 'merchant',
+            'readOnly' => false,
+            'status' => 'ACTIVE',
+            'version' => 1,
+            'itemCount' => 0,
+        ], $extra);
+    }
+
+    public function testNamedListsListReadsListsAndSendsIncludeArchivedOnlyWhenTrue(): void
+    {
+        [$fraud, $http] = $this->make();
+        $http->pushJson(200, ['success' => true, 'data' => ['lists' => [self::namedListView()]]]);
+        $http->pushJson(200, ['lists' => []]);
+
+        $lists = $fraud->namedLists->list();
+        $this->assertSame('@list:vip_customers', $lists[0]['reference']);
+        $this->assertSame('https://gw.example.com/api/v1/fraud/named-lists', $http->lastCall()['url']);
+        $this->assertArrayNotHasKey('X-Actor-Id', $http->lastCall()['headers']);
+
+        $this->assertSame([], $fraud->namedLists->list(true));
+        $this->assertSame('https://gw.example.com/api/v1/fraud/named-lists?includeArchived=true', $http->lastCall()['url']);
+    }
+
+    public function testNamedListsWritesUseDocumentedMethodPathAndActor(): void
+    {
+        [$fraud, $http] = $this->make();
+        $base = 'https://gw.example.com/api/v1/fraud/named-lists';
+        $lists = $fraud->namedLists;
+
+        $http->pushJson(201, ['success' => true, 'data' => self::namedListView()]);
+        $created = $lists->create(['slug' => 'vip_customers', 'label' => 'VIP customers', 'valueKind' => 'customer_id'], 'ops.jane');
+        $this->assertSame(self::LIST_ID, $created['id']);
+        $this->assertSame(['POST', $base], [$http->lastCall()['method'], $http->lastCall()['url']]);
+        $this->assertSame('ops.jane', $http->lastCall()['headers']['X-Actor-Id']);
+
+        $http->pushJson(200, self::namedListView(['label' => 'VIP']));
+        $lists->update(self::LIST_ID, ['label' => 'VIP'], 'ops.jane');
+        $this->assertSame(['PATCH', $base . '/' . self::LIST_ID], [$http->lastCall()['method'], $http->lastCall()['url']]);
+        $this->assertSame(['label' => 'VIP'], json_decode((string) $http->lastCall()['body'], true));
+
+        $http->pushJson(200, self::namedListView(['status' => 'ARCHIVED']));
+        $this->assertSame('ARCHIVED', $lists->archive(self::LIST_ID, 'ops.jane')['status']);
+        $this->assertSame(['DELETE', $base . '/' . self::LIST_ID], [$http->lastCall()['method'], $http->lastCall()['url']]);
+        $this->assertNull($http->lastCall()['body']);
+
+        $http->pushJson(201, [
+            'dryRun' => false, 'listVersion' => 2, 'itemCount' => 2, 'added' => 2, 'duplicates' => 0, 'invalid' => 1,
+            'rows' => [
+                ['index' => 0, 'verdict' => 'new', 'value' => 'C-10045'],
+                ['index' => 1, 'verdict' => 'invalid', 'reason' => 'invalid_value'],
+            ],
+        ]);
+        $added = $lists->addItems(self::LIST_ID, [['value' => 'C-10045', 'note' => 'Corporate account'], ['value' => '??']], 'ops.jane');
+        $this->assertSame('invalid_value', $added['rows'][1]['reason']);
+        $this->assertSame(['POST', $base . '/' . self::LIST_ID . '/items'], [$http->lastCall()['method'], $http->lastCall()['url']]);
+        $this->assertArrayNotHasKey('dryRun', json_decode((string) $http->lastCall()['body'], true));
+
+        $http->pushJson(201, ['dryRun' => true, 'rows' => []]);
+        $lists->addItems(self::LIST_ID, [['value' => 'TR']], 'ops.jane', true);
+        $this->assertTrue(json_decode((string) $http->lastCall()['body'], true)['dryRun']);
+
+        $http->pushJson(200, ['removed' => 1, 'notFound' => 0, 'invalid' => 0, 'listVersion' => 3, 'itemCount' => 1]);
+        $this->assertSame(1, $lists->removeItems(self::LIST_ID, ['values' => ['C-10046']], 'ops.jane')['removed']);
+        $this->assertSame(['POST', $base . '/' . self::LIST_ID . '/items/remove'], [$http->lastCall()['method'], $http->lastCall()['url']]);
+        $this->assertSame(['values' => ['C-10046']], json_decode((string) $http->lastCall()['body'], true));
+        $this->assertSame('ops.jane', $http->lastCall()['headers']['X-Actor-Id']);
+    }
+
+    public function testNamedListItemsSendsPageQueryWithoutActor(): void
+    {
+        [$fraud, $http] = $this->make();
+        $http->pushJson(200, ['list' => self::namedListView(), 'items' => [], 'total' => 0, 'limit' => 100, 'offset' => 200]);
+
+        $page = $fraud->namedLists->listItems(self::LIST_ID, ['limit' => 100, 'offset' => 200, 'search' => 'a@b.co']);
+
+        $this->assertSame(200, $page['offset']);
+        $call = $http->lastCall();
+        $this->assertSame('GET', $call['method']);
+        $this->assertSame(
+            'https://gw.example.com/api/v1/fraud/named-lists/' . self::LIST_ID . '/items?limit=100&offset=200&search=a%40b.co',
+            $call['url']
+        );
+        $this->assertArrayNotHasKey('X-Actor-Id', $call['headers']);
+    }
+
+    #[DataProvider('invalidActors')]
+    public function testNamedListWritesRejectInvalidActorBeforeSending(string $actor): void
+    {
+        [$fraud, $http] = $this->make();
+        $this->expectException(ConfigurationException::class);
+        try {
+            $fraud->namedLists->addItems(self::LIST_ID, [['value' => 'x']], $actor);
+        } finally {
+            $this->assertSame(0, $http->callCount());
+        }
+    }
+
+    public function testNamedListsValidateTheContractLocally(): void
+    {
+        [$fraud, $http] = $this->make();
+        $lists = $fraud->namedLists;
+        $list = ['slug' => 'vip_customers', 'label' => 'VIP', 'valueKind' => 'customer_id'];
+        $tooMany = array_map(static fn (int $i): array => ['value' => (string) $i], range(1, 5001));
+        $cases = [
+            static fn () => $lists->create(array_merge($list, ['slug' => 'VIP']), 'ops.jane'),
+            static fn () => $lists->create(array_merge($list, ['slug' => '1ab']), 'ops.jane'),
+            static fn () => $lists->create(array_merge($list, ['valueKind' => 'iban']), 'ops.jane'),
+            static fn () => $lists->create(array_merge($list, ['label' => str_repeat('x', 121)]), 'ops.jane'),
+            static fn () => $lists->create(array_merge($list, ['merchantId' => 'm']), 'ops.jane'),
+            static fn () => $lists->update(self::LIST_ID, [], 'ops.jane'),
+            static fn () => $lists->update(self::LIST_ID, ['valueKind' => 'ip'], 'ops.jane'),
+            static fn () => $lists->update('not-a-uuid', ['label' => 'A'], 'ops.jane'),
+            static fn () => $lists->addItems(self::LIST_ID, [], 'ops.jane'),
+            static fn () => $lists->addItems(self::LIST_ID, $tooMany, 'ops.jane'),
+            static fn () => $lists->addItems(self::LIST_ID, [['value' => 'x', 'note' => str_repeat('n', 201)]], 'ops.jane'),
+            static fn () => $lists->addItems(self::LIST_ID, [['value' => 'x', 'expiresAt' => 'soon']], 'ops.jane'),
+            static fn () => $lists->addItems(self::LIST_ID, [['value' => 'x', 'merchantId' => 'm']], 'ops.jane'),
+            static fn () => $lists->removeItems(self::LIST_ID, [], 'ops.jane'),
+            static fn () => $lists->removeItems(self::LIST_ID, ['itemIds' => ['x']], 'ops.jane'),
+            static fn () => $lists->listItems(self::LIST_ID, ['limit' => 501]),
+            static fn () => $lists->listItems(self::LIST_ID, ['offset' => -1]),
+        ];
+        foreach ($cases as $index => $case) {
+            try {
+                $case();
+                $this->fail("case {$index}: expected ConfigurationException");
+            } catch (ConfigurationException $e) {
+                $this->assertNotSame('', $e->getMessage());
+            }
+        }
+        $this->assertSame(0, $http->callCount());
+    }
+
+    public function testNamedListValuesMatchTheGatewayContract(): void
+    {
+        $this->assertCount(13, NamedListValues::NAMED_LIST_VALUE_KINDS);
+        $this->assertSame(['email', 'phone', 'tc_number', 'card_fingerprint'], NamedListValues::NAMED_LIST_PERSONAL_DATA_KINDS);
+        $this->assertSame(['new', 'duplicate_in_request', 'already_listed', 'invalid'], NamedListValues::NAMED_LIST_ITEM_VERDICTS);
+        $this->assertSame(['invalid_value', 'note_too_long', 'invalid_expires_at'], NamedListValues::NAMED_LIST_ITEM_REASONS);
+        $this->assertSame(200, NamedListValues::NAMED_LIST_LIMITS['listsPerMerchant']);
+        $this->assertSame(100000, NamedListValues::NAMED_LIST_LIMITS['itemsPerList']);
+        $this->assertSame(5000, NamedListValues::NAMED_LIST_LIMITS['itemsPerCall']);
     }
 }

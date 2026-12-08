@@ -53,11 +53,15 @@ final class FraudClient
     /** UK APP reimbursement claims: `open()` is available with an API key. */
     public FraudUkClaimsClient $ukClaims;
 
+    /** Named lists (`@list:<slug>` in rule values); writes need an actor id. */
+    public FraudNamedListsClient $namedLists;
+
     public function __construct(ApiClient $api)
     {
         $this->api = $api;
         $this->events = new FraudEventsClient($api);
         $this->ukClaims = new FraudUkClaimsClient($api);
+        $this->namedLists = new FraudNamedListsClient($api);
     }
 
     public function evaluate(EvaluateRequest $request): FraudDecision
