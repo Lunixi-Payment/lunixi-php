@@ -242,7 +242,7 @@ final class WalletPortalClientTest extends TestCase
         return [
             'end user id in a body' => [static fn (WalletPortalClient $p) => $p->quoteW2W($quote + ['endUserId' => 'eu-other'])],
             'identity id in a body' => [static fn (WalletPortalClient $p) => $p->quoteW2W($quote + ['customerIdentityId' => 'ci-other'])],
-            'program id in a body' => [static fn (WalletPortalClient $p) => $p->quoteFees(['operationType' => 'W2W', 'currency' => 'TRY', 'amount' => '1000', 'programId' => 'p-other'])],
+            'program id in a body' => [static fn (WalletPortalClient $p) => $p->quoteFees(['operationType' => 'W2W_TRANSFER', 'currency' => 'TRY', 'amount' => '1000', 'programId' => 'p-other'])],
             'a channel' => [static fn (WalletPortalClient $p) => $p->initiateW2W($quote + ['otpChannel' => 'SMS'], 'w2w-1')],
             'a code destination' => [static fn (WalletPortalClient $p) => $p->initiateW2W($quote + ['otpDestination' => '+905000000000'], 'w2w-1')],
             'a float amount' => [static fn (WalletPortalClient $p) => $p->quoteW2W(['amount' => 10.5] + $quote)],

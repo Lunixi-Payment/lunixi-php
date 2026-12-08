@@ -178,7 +178,7 @@ final class WalletClientTest extends TestCase
             'WalletEndUsers::getBalances' => static fn () => $w->endUsers->getBalances(self::END_USER),
             'WalletEndUsers::getKycLevel' => static fn () => $w->endUsers->getKycLevel(self::END_USER),
             'WalletEndUsers::updateKycLevel' => static fn () => $w->endUsers->updateKycLevel(self::END_USER, ['kycLevel' => WalletKycLevel::SUBSTANTIAL, 'sourceRef' => 'kyc-session-9'], 'eu-kyc-9'),
-            'WalletEndUsers::getLimits' => static fn () => $w->endUsers->getLimits(self::END_USER, ['operationType' => 'W2W', 'currency' => 'TRY']),
+            'WalletEndUsers::getLimits' => static fn () => $w->endUsers->getLimits(self::END_USER, ['operationType' => 'W2W_TRANSFER', 'currency' => 'TRY']),
             'WalletEndUsers::createWallet' => static fn () => $w->endUsers->createWallet(self::END_USER, ['name' => 'Savings', 'currencies' => ['TRY']], 'eu-wallet-1'),
 
             'WalletAccounts::createAccount' => static fn () => $w->wallets->createAccount(self::WALLET, 'USD', 'acct-usd-1'),
@@ -194,7 +194,7 @@ final class WalletClientTest extends TestCase
             'WalletCorporate::importEmployees' => static fn () => $w->corporate->importEmployees(self::CORPORATE, [['phone' => '+905350000001', 'displayName' => 'Can']], 'corp-import-1'),
             'WalletCorporate::offboardEmployees' => static fn () => $w->corporate->offboardEmployees(self::CORPORATE, [['externalCustomerId' => 'emp-7']], ['reason' => 'left'], 'corp-offboard-1'),
 
-            'WalletFees::quote' => static fn () => $w->fees->quote(['programId' => self::PROGRAM, 'operationType' => 'W2W', 'currency' => 'TRY', 'amount' => '12550']),
+            'WalletFees::quote' => static fn () => $w->fees->quote(['programId' => self::PROGRAM, 'operationType' => 'W2W_TRANSFER', 'currency' => 'TRY', 'amount' => '12550']),
 
             'WalletTransfers::quoteW2W' => static fn () => $w->transfers->quoteW2W(self::w2wQuote()),
             'WalletTransfers::initiateW2W' => static fn () => $w->transfers->initiateW2W(self::w2wQuote(['otpChannel' => WalletOtpChannel::SMS]), 'w2w-order-1042'),

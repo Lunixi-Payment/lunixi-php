@@ -16,5 +16,5 @@ $endUsers = sample_client()->wallet()->endUsers;
 sample_print([
     'balances' => $endUsers->getBalances($endUserId),
     'kycLevel' => $endUsers->getKycLevel($endUserId),
-    'limits' => $endUsers->getLimits($endUserId, ['operationType' => 'W2W', 'currency' => 'TRY']),
+    'limits' => $endUsers->getLimits($endUserId, ['operationType' => 'W2W_TRANSFER', 'currency' => 'TRY']),
 ]);

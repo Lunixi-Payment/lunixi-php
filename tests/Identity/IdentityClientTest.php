@@ -9,6 +9,7 @@ use Lunixi\Sdk\Auth\Ed25519Signer;
 use Lunixi\Sdk\Auth\InMemoryTokenStore;
 use Lunixi\Sdk\Auth\TokenManager;
 use Lunixi\Sdk\Configuration;
+use Lunixi\Sdk\Exception\ConfigurationException;
 use Lunixi\Sdk\Identity\AnalyzeRequest;
 use Lunixi\Sdk\Identity\IdentityClient;
 use Lunixi\Sdk\Tests\Support\FakeHttpClient;
@@ -101,6 +102,39 @@ final class IdentityClientTest extends TestCase
         $this->assertSame('42', $body['subjectId']);
         $this->assertSame('fp_abc', $body['device']['deviceId']);
         $this->assertSame('42', $body['account']['accountId']);
+    }
+
+    public function testAnalyzeSendsAGeneratedRequestNonceOrTheCallersOwn(): void
+    {
+        [$identity, $http] = $this->make();
+        $http->pushJson(200, ['success' => true, 'data' => ['traceId' => 'tr_1']]);
+        $http->pushJson(200, ['success' => true, 'data' => ['traceId' => 'tr_2']]);
+        $http->pushJson(200, ['success' => true, 'data' => ['traceId' => 'tr_3']]);
+
+        $req = (new AnalyzeRequest())->withPaymentId('pay_1');
+        $identity->analyzeSync($req);
+        $first = json_decode((string) $http->lastCall()['body'], true)['requestNonce'];
+        $identity->analyze($req);
+        $second = json_decode((string) $http->lastCall()['body'], true)['requestNonce'];
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $first);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $second);
+        $this->assertNotSame($first, $second);
+        $this->assertArrayNotHasKey('requestNonce', $req->toArray());
+
+        $identity->analyzeSync((new AnalyzeRequest())->withRequestNonce('nonce-fixture-1'));
+        $this->assertSame('nonce-fixture-1', json_decode((string) $http->lastCall()['body'], true)['requestNonce']);
+    }
+
+    public function testRequestNonceIsChecked(): void
+    {
+        foreach (['', '   ', str_repeat('n', 201)] as $nonce) {
+            try {
+                (new AnalyzeRequest())->withRequestNonce($nonce);
+                $this->fail('requestNonce accepted');
+            } catch (ConfigurationException $e) {
+                $this->assertStringContainsString('requestNonce must be', $e->getMessage());
+            }
+        }
     }
 
     public function testListSessionsFiltersByDevice(): void

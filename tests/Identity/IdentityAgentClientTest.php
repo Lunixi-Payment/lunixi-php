@@ -249,7 +249,7 @@ final class IdentityAgentClientTest extends TestCase
 
         $mandate = $identity->agentMandates->create([
             'subject' => ['type' => 'account', 'id' => 'customer-test-42'],
-            'agent' => ['issuerId' => 'agent.example', 'actorId' => 'assistant-01'],
+            'agent' => ['issuerId' => 'agent.example'],
             'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY', 'maxCount' => 10],
             'scope' => ['productContexts' => ['direct_api']],
             'validUntil' => new \DateTimeImmutable('2027-01-08T03:00:00+03:00'),
@@ -263,7 +263,36 @@ final class IdentityAgentClientTest extends TestCase
         $this->assertSame(['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY', 'maxCount' => 10], $body['limits']);
         $this->assertSame('2027-01-08T00:00:00.000Z', $body['validUntil']);
         $this->assertSame(['type' => 'account', 'id' => 'customer-test-42'], $body['subject']);
+        $this->assertSame(['issuerId' => 'agent.example'], $body['agent']);
         $this->assertArrayNotHasKey('Idempotency-Key', $call['headers']);
+        $this->assertSame('assistant-01', $mandate['agent']['actorId'], 'a mandate created earlier with an actor still reads it');
+    }
+
+    public function testCreateAndChallengeRefuseAgentActorIdNamingTheField(): void
+    {
+        [$identity, $http] = $this->make();
+        $request = [
+            'subject' => ['type' => 'account', 'id' => 'customer-test-42'],
+            'agent' => ['issuerId' => 'agent.example', 'actorId' => 'assistant-secret-01'],
+            'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
+            'validUntil' => '2027-01-08T00:00:00Z',
+        ];
+        $expected = "agent.actorId is not supported: a mandate is granted to the publisher's agent (agent.issuerId).";
+        $withNull = $request;
+        $withNull['agent']['actorId'] = null;
+        foreach ([
+            fn () => $identity->agentMandates->create($request),
+            fn () => $identity->agentMandates->createConfirmationChallenge($request),
+            fn () => $identity->agentMandates->create($withNull),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('agent.actorId must be refused.');
+            } catch (ConfigurationException $error) {
+                $this->assertSame($expected, $error->getMessage());
+            }
+        }
+        $this->assertSame(0, $http->callCount());
     }
 
     public function testCreateMandateRefusesBadLimitsAndFieldsBeforeSending(): void
@@ -502,7 +531,7 @@ final class IdentityAgentClientTest extends TestCase
         self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0004', 'amount' => 12500]), 'canonical minor-unit');
         self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0005', 'amount' => '0']), 'amount must be a positive');
         self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0006', 'argumentsDigest' => 'md5:00']), 'argumentsDigest has an invalid format');
-        self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0007', 'currency' => 'TRY']), 'does not accept currency');
+        self::refuses(fn () => $agents->commitReservation($id, ['idempotencyKey' => 'commit-test-0007', 'merchantId' => 'm_1']), 'does not accept merchantId');
         self::refuses(fn () => $agents->releaseReservation($id, ['idempotencyKey' => 'short']), 'idempotencyKey has an invalid format');
         self::refuses(fn () => $agents->releaseReservation($id, ['idempotencyKey' => 'release-test-0002', 'amount' => '1']), 'does not accept amount');
         $this->assertSame(0, $http->callCount());
@@ -611,16 +640,21 @@ final class IdentityAgentClientTest extends TestCase
 
     public function testActionCatalogConstants(): void
     {
-        $this->assertSame(1, IdentityAgentValues::IDENTITY_AGENT_ACTION_CATALOG_VERSION);
-        $this->assertCount(13, IdentityAgentValues::IDENTITY_AGENT_ACTION_FAMILIES);
-        $this->assertCount(70, IdentityAgentValues::IDENTITY_AGENT_ACTIONS);
-        $this->assertCount(70, array_unique(IdentityAgentValues::IDENTITY_AGENT_ACTIONS));
+        $this->assertSame(2, IdentityAgentValues::IDENTITY_AGENT_ACTION_CATALOG_VERSION);
+        $this->assertCount(14, IdentityAgentValues::IDENTITY_AGENT_ACTION_FAMILIES);
+        $this->assertSame('auth', IdentityAgentValues::IDENTITY_AGENT_ACTION_FAMILIES[13]);
+        $this->assertCount(76, IdentityAgentValues::IDENTITY_AGENT_ACTIONS);
+        $this->assertCount(76, array_unique(IdentityAgentValues::IDENTITY_AGENT_ACTIONS));
         $this->assertSame('account.balance_read', IdentityAgentValues::IDENTITY_AGENT_ACTIONS[0]);
         $this->assertSame('support.document_request', IdentityAgentValues::IDENTITY_AGENT_ACTIONS[69]);
+        $this->assertSame(
+            ['auth.login', 'auth.token_refresh', 'auth.logout', 'auth.signup', 'auth.password_reset', 'auth.session_list'],
+            array_slice(IdentityAgentValues::IDENTITY_AGENT_ACTIONS, 70)
+        );
         foreach (IdentityAgentValues::IDENTITY_AGENT_ACTIONS as $code) {
             $this->assertContains(explode('.', $code)[0], IdentityAgentValues::IDENTITY_AGENT_ACTION_FAMILIES, $code);
         }
-        $this->assertSame(['money_movement', 'commitment', 'setting_change', 'data_read'], IdentityAgentValues::IDENTITY_AGENT_ACTION_NATURES);
+        $this->assertSame(['money_movement', 'commitment', 'setting_change', 'data_read', 'access'], IdentityAgentValues::IDENTITY_AGENT_ACTION_NATURES);
         $this->assertSame(['amount', 'count', 'data_scope', 'allow_list'], IdentityAgentValues::IDENTITY_AGENT_ACTION_LIMIT_FORMS);
         $this->assertSame(['low', 'medium', 'high'], IdentityAgentValues::IDENTITY_AGENT_ACTION_RISKS);
     }

@@ -1307,6 +1307,15 @@ $lead = $insurance->createLead([
 
 See [`samples/10-insurance/`](samples/10-insurance/).
 
+### Identity analysis
+
+`$client->identity()->analyzeSync(AnalyzeRequest)` / `analyze()` send a
+replay-protection `requestNonce`: yours (`AnalyzeRequest::withRequestNonce()`,
+1-200 characters) or a random one generated for the call. The server refuses a
+synchronous analysis without it (`identity.analysis.nonce_required`). A repeated
+attempt of the same call carries the same nonce and gets the stored result; a
+nonce reused with a different body is refused (`identity.analysis.nonce_reuse`).
+
 ### Agents calling your API or MCP tools (identity)
 
 When an AI agent calls your API or a tool of your own MCP server there is no
@@ -1319,7 +1328,7 @@ rule decides. Both surfaces take an API key only.
 // Once: the customer allows an agent to pay up to TRY 500 per payment, TRY 2,000 in total.
 $mandate = $client->identity()->agentMandates->create([
     'subject' => ['type' => 'account', 'id' => 'customer-42'],       // your customer id, stored as a keyed hash
-    'agent' => ['issuerId' => 'agent.example', 'actorId' => 'assistant-01'],
+    'agent' => ['issuerId' => 'agent.example'],                     // the publisher's agent
     'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
     'validUntil' => '2027-01-08T00:00:00Z',
 ]);
@@ -1488,10 +1497,18 @@ $client->identity()->agentConfirmationKeys->register([
 ]);
 
 // 2. A hold that needs the user's confirmation: a single-use challenge (5 minutes).
-$challenge = $client->identity()->agents->createReservationConfirmationChallenge($reservationId);
+//    recipientDisplay is optional: the recipient as you show it, masked by you (at most 6 digits).
+$challenge = $client->identity()->agents->createReservationConfirmationChallenge($reservationId, [
+    'recipientDisplay' => 'TR** **** **** **** **** **26',
+]);
+if (!\Lunixi\Sdk\Identity\ConfirmationChallenge::verify($challenge) || $challenge['context']['reservationId'] !== $reservationId) {
+    throw new \RuntimeException('unexpected challenge');
+}
 
-// 3. Your page runs the passkey prompt (navigator.credentials.get) with $challenge['challenge']
-//    and posts the assertion back (rawId, clientDataJSON, authenticatorData, signature; base64url).
+// 3. Your page FIRST shows $challenge['statement'] exactly as returned
+//    (action, amount, currency, recipient, agentPublisher), THEN runs the passkey prompt
+//    (navigator.credentials.get) with $challenge['challenge'] and posts the assertion back
+//    (rawId, clientDataJSON, authenticatorData, signature; base64url).
 
 // 4. Confirm the hold with the assertion BEFORE your tool runs. The hold stays open.
 $agents = $client->identity()->agents;
@@ -1518,8 +1535,15 @@ try {
 $agents->commitReservation($reservationId, ['amount' => '12500', 'argumentsDigest' => $digest, 'idempotencyKey' => 'transfer-001-commit']);
 ```
 
-- The challenge is bound to the hold (amount, currency, action and arguments
-  digest). `confirmReservation()` answers `confirmed` (`userConfirmed: true`; a
+- The challenge is derived from the hold: `challenge = base64url(SHA-256(serverNonce
+  bytes || contextDigest bytes))`, `contextDigest` = SHA-256 of the canonical
+  JSON of `context` (mandate, hold, action, amount, currency, recipient hash,
+  arguments digest, agent publisher, agent key, expiry).
+  `ConfirmationChallenge::verify($answer)` recomputes both and compares them in
+  constant time; compare `context` with your own call as well. `statement`
+  carries `recipient` only when you sent `recipientDisplay` (not stored by
+  Lunixi); a display with more than 6 digits is refused before sending.
+- `confirmReservation()` answers `confirmed` (`userConfirmed: true`; a
   hold confirmed before answers `confirmed` with `applied: false`),
   `confirmation_invalid` with `confirmationReason` (see
   `IDENTITY_AGENT_CONFIRMATION_REASON_CODES`), `reservation_expired`,
@@ -1543,9 +1567,50 @@ $agents->commitReservation($reservationId, ['amount' => '12500', 'argumentsDiges
   Lunixi does not check attestation.
 - `agentMandates->listReservations($mandateId, ['status' => …, 'limit' => …,
   'cursor' => …])` lists the holds of a mandate with their state.
-- A mandate limited to one agent actor (`agent.actorId`) refuses a call that
+- A mandate is granted to the publisher's agent (`agent.issuerId`);
+  `agent.actorId` is not accepted on creation (refused before sending; the
+  server refuses it too). A mandate created earlier with an actor still shows
+  `agent.actorId` and refuses a call that
   does not present that actor (`agent_mismatch`). After a customer's data is
   erased, a mandate's `subject.hash` is null and `subjectErasedAt` is set.
+
+#### Integrity, binding on commit and transaction receipts
+
+A mandate can ask that the agent's signature covers the request body: the
+mandate is then neither debited nor held for an agent call whose body is not
+bound to the signature (mandate reason `body_not_bound`). `requireBodyBound` on
+an action overrides the mandate's value.
+
+```php
+$client->identity()->agentMandates->create([
+    'subject' => ['type' => 'account', 'id' => 'customer-001'],
+    'agent' => ['issuerId' => 'agent.example'],
+    'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
+    'validUntil' => '2027-01-08T00:00:00Z',
+    'integrity' => ['requireBodyBound' => true],
+    'actions' => [['code' => 'transfer.fast'], ['code' => 'account.balance_read', 'requireBodyBound' => false]],
+]);
+
+// Commit: what you send is compared with the hold the user confirmed.
+$step = $client->identity()->agents->commitReservation($reservationId, [
+    'amount' => '12500', 'argumentsDigest' => $digest, 'idempotencyKey' => 'transfer-001-commit',
+    'currency' => 'TRY', 'action' => 'transfer.fast', 'recipientRef' => 'beneficiary-42', 'agentKeyId' => 'agent-key-2026-01',
+]);
+// $step['outcome']: committed, or currency_mismatch | action_mismatch | recipient_mismatch | agent_key_mismatch (hold stays open)
+
+$receipt = $client->identity()->agents->getReservationReceipt($reservationId);
+// reservationId, mandateId, receipt, receiptDigest, signingAlg, verifiable, receiptJws?, signingKid?, createdAt, subjectErasedAt?
+```
+
+- Commit binding fields are optional and checked only when sent;
+  `recipientRef` is hashed by the server and never stored.
+- The `strict` agent policy denies a money movement or commitment by a
+  verified agent whose signature does not cover the body (`body_not_bound`).
+- The receipt holds the agent verification, the hold, the user's confirmation
+  and the commit time, never a raw signature, recipient or credential;
+  `receiptJws` only when `verifiable` is true. A hold that is not found throws
+  `ApiException` 404 `RESERVATION_NOT_FOUND`; one without a receipt
+  `IdentityAgentErrorCode::RECEIPT_NOT_FOUND`.
 
 #### Agent policy and verification records
 
@@ -1565,11 +1630,269 @@ $record = $client->identity()->agents->getVerification($page->items()[0]['verifi
 ```
 
 `listVerifications()` filters: `classification`, `mandateId`, `action`,
-`recommendation`, `createdFrom`, `createdTo` (inclusive), `limit` (1-100),
-`cursor`. A record holds ids, the classification, reason codes and the
+`recommendation`, `sessionId`, `createdFrom`, `createdTo` (inclusive), `limit`
+(1-100), `cursor`. A record holds ids, the classification, reason codes and the
 mandate, hold and recommendation outcomes, never signature headers or customer
 references. A record that is not yours throws `ApiException` 404
 `IdentityAgentErrorCode::VERIFICATION_NOT_FOUND`.
+
+#### Agent sessions
+
+An agent can log in to your site with the customer's mandate instead of the
+customer's password. `agents->openSession()` verifies the agent's signature of
+its login request, debits one `auth.login` from the mandate and opens a
+short-lived session bound to the mandate, the customer and the agent
+(publisher and signing key). The mandate must be of action catalog version 2
+and allow `auth.login` (`auth.token_refresh` for refresh); mandates created
+before version 2 answer `catalog_version_unsupported`. At most 10 sessions are
+open per mandate (`session_limit`). Whether to let the agent in is your
+decision: the answer is evidence.
+
+```php
+$agents = $client->identity()->agents;
+
+// 1. Login: the agent signed its request to your login endpoint.
+$opening = $agents->openSession([
+    'agentProof' => ['httpSignature' => [
+        'signature' => $signature, 'signatureInput' => $signatureInput, 'signatureAgent' => $signatureAgent,
+        'method' => 'POST', 'authority' => 'shop.example.com', 'path' => '/agent/login',
+    ]],
+    'surface' => 'api',
+    'mandateId' => '3b2e8f4a-1c5d-4e7f-9a0b-c1d2e3f4a5b6',   // a mandate that allows auth.login
+    'subjectRef' => 'customer-42',
+    'idempotencyKey' => 'login-customer-42-0001',
+    'ttlSeconds' => 900,              // 60-86400, never past the mandate's validity
+    'idleTimeoutSeconds' => 300,      // 60-3600
+]);
+if (($opening['session']['opened'] ?? false) !== true) {
+    return refuseLogin($opening['session']['reason'] ?? null);   // session_limit, catalog_version_unsupported, agent_not_verified, ...
+}
+// The token (ags_...) is returned ONCE. It stays on the server side: keep the
+// session in your server-side store and hand the token to the agent only in the
+// body of your login response. Never log it, never put it in a URL.
+$sessionStore->save('customer-42', ['sessionId' => $opening['session']['id'], 'expiresAt' => $opening['session']['expiresAt']]);
+respondToAgent(['sessionToken' => $opening['session']['token'], 'expiresAt' => $opening['session']['expiresAt']]);
+
+// 2. Every agent call: the agent presents the token; verify it with the call's signature.
+$evidence = $agents->verify([
+    'agentProof' => ['httpSignature' => $callSignature],
+    'surface' => 'api',
+    'idempotencyKey' => 'balance-customer-42-0007',
+    'mandateId' => '3b2e8f4a-1c5d-4e7f-9a0b-c1d2e3f4a5b6',
+    'subjectRef' => 'customer-42',
+    'action' => 'account.balance_read',
+    'consume' => true,
+    'sessionToken' => $presentedToken,
+]);
+if (($evidence['session']['status'] ?? null) !== 'active' || ($evidence['session']['binding'] ?? null) !== 'matched') {
+    return refuseCall();   // ended, expired, not_found, or another agent holds the token
+}
+// (Without a mandate check: $agents->introspectSession(['sessionToken' => ..., 'agentProof' => ...]) answers the same session state.)
+
+// 3. Logout.
+$agents->endSession($opening['session']['id'], ['endReason' => 'logout']);
+```
+
+- `introspectSession(['sessionToken' => …, 'agentProof' => …])` answers
+  `session` (`status` `active` | `ended` | `expired` | `not_found`, `id`,
+  `mandateId`, `expiresAt`, `idleExpiresAt`, `endReason`?, `binding`?).
+  `binding` (`matched`, `issuer_mismatch`, `key_mismatch`, `proof_failed`,
+  `proof_missing`) is present only with `agentProof`. An unknown token and
+  another merchant's token both answer `not_found`. A valid use renews the
+  idle timeout.
+- `verify()` with `sessionToken` neither debits nor holds the mandate unless the
+  session is active and was opened by the agent that signed the call
+  (`skippedReason` `session_not_active` / `session_binding_mismatch`).
+- `refreshSession($sessionId, ['idempotencyKey' => …, 'ttlSeconds' => …])`
+  extends an active session (the token does not change); `refreshed: false`
+  with `reason` is an answer, not an error. `endSession($sessionId,
+  ['endReason' => …])` is idempotent (`ended: false` when already over);
+  `endReason` is `logout` (default) or `ended_by_merchant`. Revoking the
+  mandate ends its sessions.
+- `agentMandates->listSessions($mandateId, ['status' => …, 'limit' => …,
+  'cursor' => …])` lists the sessions of a mandate, newest first; a session
+  view never carries the token. A session that is not found throws
+  `ApiException` 404 `IdentityAgentErrorCode::SESSION_NOT_FOUND`.
+- A malformed `sessionToken` is refused before sending with a
+  `ConfigurationException` naming the field, never the value.
+
+Constants (`IdentityAgentValues`): `IDENTITY_AGENT_SESSION_STATUSES`,
+`IDENTITY_AGENT_SESSION_LOOKUP_STATUSES`, `IDENTITY_AGENT_SESSION_END_REASONS`,
+`IDENTITY_AGENT_SESSION_REQUESTED_END_REASONS`,
+`IDENTITY_AGENT_SESSION_BINDINGS`; the `auth` family (`auth.login`,
+`auth.token_refresh`, `auth.logout`, `auth.signup`, `auth.password_reset`,
+`auth.session_list`) and the nature `access` are in action catalog version 2
+(`IDENTITY_AGENT_ACTION_CATALOG_VERSION`).
+
+#### One customer's mandates (`agentMandates->search()`)
+
+`agentMandates->search(['subjectRef' => …, 'status'?, 'issuerId'?, 'limit'?, 'cursor'?])`
+lists every mandate one customer granted (delegated mandates of the same customer
+included), newest first, in the same page shape as `list()`. The customer id travels
+in the request body, never in a URL, and Lunixi does not store it.
+
+```php
+$page = $identity->agentMandates->search(['subjectRef' => 'customer-001', 'status' => 'active', 'limit' => 50]);
+foreach ($page->items() as $mandate) { /* $mandate['id'], $mandate['agent']['issuerId'] */ }
+// next page: the same request with 'cursor' => $page->nextCursor() while $page->hasMore()
+```
+
+#### Revoking all mandates and the emergency stop
+
+`agentMandates->revokeAll()` revokes every mandate of one customer (`subjectRef`,
+your customer id, hashed by the server and never stored) or of one agent
+publisher (`issuerId`); send exactly one (refused with `ConfigurationException` before sending
+otherwise). Each mandate is revoked like a single revoke: its open holds are
+released (`releaseReason` `mandate_revoked`), its agent sessions end and its
+delegated mandates are revoked too. One call handles at most 500 mandates:
+repeat the same request while `hasMore` is true.
+
+```php
+$identity = $client->identity();
+do {
+    $result = $identity->agentMandates->revokeAll(['issuerId' => 'agent.example', 'reason' => 'publisher_incident']);
+} while ($result['hasMore']);
+// selector, mandatesRevoked, alreadyRevoked, reservationsReleased, sessionsEnded, processed, hasMore, batchLimit
+```
+
+The emergency stop suspends every agent operation of your account at once:
+
+```php
+$identity->agents->setEmergencyStop(['suspended' => true, 'reason' => 'suspected agent abuse']);
+$stop = $identity->agents->getEmergencyStop();   // suspended, version, changedBy, changedAt, reason, history
+$identity->agents->setEmergencyStop(['suspended' => false]);
+```
+
+- While it is on, no agent debit, hold, confirmation, commit, session open or
+  session refresh happens: the reason is `agent_operations_suspended` (mandate
+  reason, hold step outcome, `skippedReason` of verify). If you chose an agent
+  policy, every preset recommends `deny` with that code alone.
+- What keeps working: verify still returns evidence about who the agent is;
+  ending sessions, revoking mandates and releasing holds.
+- `reason` (at most 256 characters) is required when turning the stop on.
+  Setting the current state again changes nothing (`changed` false).
+
+#### Delegation chain
+
+A mandate created with `delegation` (`allowed` true, `maxDepth`) lets its
+agent hand part of it to another publisher's agent. You call
+`agentMandates->createDelegation()` on behalf of the delegating agent:
+
+```php
+$parent = $identity->agentMandates->create([
+    'subject' => ['type' => 'account', 'id' => 'customer-001'],
+    'agent' => ['issuerId' => 'agent.example'],
+    'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
+    'validUntil' => '2027-01-08T00:00:00Z',
+    'delegation' => ['allowed' => true, 'maxDepth' => 1],
+]);
+
+$child = $identity->agentMandates->createDelegation($parent['id'], [
+    'subject' => ['type' => 'account', 'id' => 'customer-001'],
+    'agent' => ['issuerId' => 'booking-helper.example'],
+    'limits' => ['perTransactionMax' => '10000', 'totalMax' => '30000', 'currency' => 'TRY'],
+    'validUntil' => '2026-12-31T00:00:00Z',
+    'agentProof' => ['httpSignature' => $httpSignature],   // the DELEGATING agent's signature, as for verify()
+    'idempotencyKey' => 'delegate-0001',
+]);
+$chain = $identity->agentMandates->getChain($child['id']);   // mandateId, depth, ancestors, children, childrenHasMore
+$children = $identity->agentMandates->list(['parentMandateId' => $parent['id']]);
+```
+
+Rules (checked by the server; `delegation` and the required fields also before sending):
+
+- `maxDepth` is 1-3 and required with `allowed` true (not sent with false);
+  it is the deepest the chain may go, the root being depth 0.
+- The delegating agent's proof is verified like verify (replay-protected) and
+  must be the parent's publisher; the child's publisher (`agent.issuerId`) must
+  be another publisher, registered and active at your account.
+- The child fits inside the parent: same customer and currency, a subset of
+  the scope, every limit at most the parent's, validity inside the parent's.
+  What you leave out is inherited; `confirmation` is not accepted.
+- Every use of the child also counts against every ancestor; revoking a
+  mandate revokes its delegated mandates.
+- A broken rule raises `ApiException` 400 `identity.agent_mandate.delegation_refused`
+  with `details.field` and `details.reason`
+  (`IDENTITY_AGENT_DELEGATION_REFUSAL_REASONS`). The same `idempotencyKey` and
+  body return the first child (`replayed` true).
+
+A refusal by an ancestor names it in `refusedByMandateId`; new reasons are
+`parent_not_active` (an ancestor is revoked, expired, exhausted or not yet
+valid) and `issuer_inactive` (the publisher of the mandate or of an ancestor is
+inactive at your account).
+
+#### No-money mandates
+
+A mandate for actions that carry no amount (data reads, access, settings) can
+leave out the money limits:
+
+```php
+$identity->agentMandates->create([
+    'subject' => ['type' => 'account', 'id' => 'customer-001'],
+    'agent' => ['issuerId' => 'agent.example'],
+    'limits' => ['maxCount' => 100],                 // or no limits at all
+    'actions' => [['code' => 'account.balance_read'], ['code' => 'account.transactions_read']],
+    'validUntil' => '2027-01-08T00:00:00Z',
+]);
+```
+
+`actions` must then list catalog actions only (no `custom:` code) and
+`confirmationAbove` / `velocity[].maxAmount` cannot be given; the server
+decides whether each action carries no amount. Such a mandate refuses every
+use with an amount (`amount_not_allowed`) and reads back
+`limits.perTransactionMax`, `totalMax` and `currency` as null.
+
+#### Agent history and trust layers
+
+Verify can add two answer blocks with `include`:
+
+```php
+$evidence = $identity->agents->verify($request + ['include' => ['trust', 'agentHistory']]);
+// $evidence['trust']: publisher (verified | unverified | failed), session, bodyBound, userConfirmed, history
+// $evidence['agentHistory']: issuerId, firstSeenAt, lastSeenAt, last24h, last30d, windowCapped (or null)
+$detail = $identity->agents->getIssuerHistory('agent.example', ['keyId' => 'agent-key-2026-01']);
+// + mandateRefusals, invalidConfirmations, sessionsEnded (by reason, 24 hours and 30 days), computedAt
+```
+
+- Verified is not the same as trusted: `publisher` `verified` says the
+  publisher's signature checked out, nothing more. Each layer is a separate
+  fact and they are never combined into a score or a verdict.
+- History is facts, not a score: counts and timestamps at your account (the
+  current call excluded), at most the newest 10,000 verifications of 30 days
+  (`windowCapped`). No customer data. A publisher not registered for your
+  account raises `ApiException` 404 `identity.agent_history.issuer_not_found`.
+- Without `include` the answer is unchanged.
+
+#### Agent endpoint domains and the publisher directory
+
+The host names of your MCP / API servers are accepted as the `@authority` of an
+agent signature, besides the origins of your identity SDK keys:
+
+```php
+$identity->agents->addEndpointDomain(['domain' => 'mcp.shop.example']);   // added, domain
+$domains = $identity->agents->listEndpointDomains();                       // items, maxItems
+$identity->agents->removeEndpointDomain($domains['items'][0]['id']);
+```
+
+A domain is a host name with an optional port; no scheme, path, wildcard or IP
+address (refused before sending). At most 50 per account (409
+`identity.agent_endpoint_domain.limit_reached`); adding a registered domain
+answers `added` false. Passkey origins are not affected.
+
+Lunixi keeps a shared directory of known agent publishers. Enabling an entry
+registers that publisher for your account without manual setup:
+
+```php
+$directory = $identity->agents->listPublisherDirectory();          // items: directoryId, displayName, issuerId, status, enabled, …
+$identity->agents->enablePublisherDirectoryEntry('example-agent');   // changed, entry
+$identity->agents->disablePublisherDirectoryEntry('example-agent');  // changed, directoryId
+```
+
+Enabling a suspended entry raises 409
+`identity.agent_publisher_directory.entry_suspended`; a publisher you
+registered manually 409 `identity.agent_publisher_directory.issuer_conflict`.
+A suspended entry makes the publisher inactive for every account that enabled
+it (mandates then refuse with `issuer_inactive`).
 
 ## Develop
 

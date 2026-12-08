@@ -49,9 +49,14 @@ final class IdentityClient
         $this->agentConfirmationKeys = new IdentityAgentConfirmationKeysClient($api);
     }
 
+    /**
+     * Sends `requestNonce`: yours ({@see AnalyzeRequest::withRequestNonce()}) or a
+     * random one generated for this call (32 hex characters). The 401
+     * re-authentication resends the same body, so the same nonce.
+     */
     public function analyzeSync(AnalyzeRequest $request): IdentityDecision
     {
-        $response = $this->api->request('POST', self::BASE . '/live-sessions/analyze-sync', $request->toArray());
+        $response = $this->api->request('POST', self::BASE . '/live-sessions/analyze-sync', self::analyzeBody($request));
 
         return new IdentityDecision(self::dataOf($response));
     }
@@ -59,9 +64,24 @@ final class IdentityClient
     /** Async variant of analyzeSync: queues analysis, returns trace immediately. */
     public function analyze(AnalyzeRequest $request): IdentityDecision
     {
-        $response = $this->api->request('POST', self::BASE . '/live-sessions/analyze', $request->toArray());
+        $response = $this->api->request('POST', self::BASE . '/live-sessions/analyze', self::analyzeBody($request));
 
         return new IdentityDecision(self::dataOf($response));
+    }
+
+    /**
+     * The analyze body with a `requestNonce`, generated once per call (before
+     * the transport) when the request has none.
+     *
+     * @return array<string,mixed>
+     */
+    private static function analyzeBody(AnalyzeRequest $request): array
+    {
+        $body = $request->toArray();
+        if (!isset($body['requestNonce'])) {
+            $body['requestNonce'] = bin2hex(random_bytes(16));
+        }
+        return $body;
     }
 
     /** The linked-account graph for a session (multi-account detection). */

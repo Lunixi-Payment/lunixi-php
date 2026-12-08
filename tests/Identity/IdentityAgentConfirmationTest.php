@@ -89,7 +89,7 @@ final class IdentityAgentConfirmationTest extends TestCase
     {
         return array_merge([
             'subject' => self::SUBJECT,
-            'agent' => ['issuerId' => 'agent.example', 'actorId' => 'assistant-01'],
+            'agent' => ['issuerId' => 'agent.example'],
             'limits' => ['perTransactionMax' => '50000', 'totalMax' => '200000', 'currency' => 'TRY'],
             'validUntil' => '2027-01-08T00:00:00Z',
             'confirmationAbove' => '0',
@@ -132,7 +132,10 @@ final class IdentityAgentConfirmationTest extends TestCase
         $this->assertSame(['allow', 'deny', 'require_confirmation'], IdentityAgentValues::IDENTITY_AGENT_RECOMMENDATION_DECISIONS);
         $this->assertSame(['strict', 'balanced', 'observe'], IdentityAgentValues::IDENTITY_AGENT_POLICY_PRESETS);
         $this->assertSame(
-            ['agent_proof_failed', 'agent_proof_missing', 'mandate_not_provided', 'mandate_refused', 'confirmation_required'],
+            [
+                'agent_proof_failed', 'agent_proof_missing', 'mandate_not_provided', 'mandate_refused', 'confirmation_required',
+                'session_not_active', 'session_binding_mismatch', 'body_not_bound', 'agent_operations_suspended',
+            ],
             IdentityAgentValues::IDENTITY_AGENT_RECOMMENDATION_REASON_CODES
         );
         $this->assertCount(17, IdentityAgentValues::IDENTITY_AGENT_CONFIRMATION_REASON_CODES);
@@ -141,9 +144,9 @@ final class IdentityAgentConfirmationTest extends TestCase
         $this->assertSame(['active', 'revoked'], IdentityAgentValues::IDENTITY_AGENT_CONFIRMATION_KEY_STATUSES);
         $this->assertSame(['sha-256', 'sha-512'], IdentityAgentValues::IDENTITY_AGENT_CONTENT_DIGEST_ALGORITHMS);
         $this->assertCount(7, IdentityAgentValues::IDENTITY_AGENT_CONTENT_DIGEST_REASON_CODES);
-        $this->assertSame(['confirmation_required', 'confirmation_invalid', 'confirmed'], array_slice(IdentityAgentValues::IDENTITY_AGENT_RESERVATION_OUTCOMES, -3));
+        $this->assertSame(['confirmation_required', 'confirmation_invalid', 'confirmed'], array_slice(IdentityAgentValues::IDENTITY_AGENT_RESERVATION_OUTCOMES, -10, 3));
         $this->assertSame(['confirmation', 'idempotencyKey'], IdentityAgentValues::IDENTITY_AGENT_RESERVATION_CONFIRM_FIELDS);
-        $this->assertSame(['confirmation_required'], array_slice(IdentityAgentValues::IDENTITY_AGENT_MANDATE_REASON_CODES, -1));
+        $this->assertSame(['confirmation_required'], array_slice(IdentityAgentValues::IDENTITY_AGENT_MANDATE_REASON_CODES, -6, 1));
         $this->assertContains('confirmation', IdentityAgentValues::IDENTITY_AGENT_RESERVATION_COMMIT_FIELDS);
         $this->assertContains('confirmation', IdentityAgentValues::IDENTITY_AGENT_MANDATE_CREATE_FIELDS);
         $this->assertSame('identity.agent_mandate.confirmation_invalid', IdentityAgentErrorCode::MANDATE_CONFIRMATION_INVALID);

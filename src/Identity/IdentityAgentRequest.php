@@ -38,6 +38,18 @@ final class IdentityAgentRequest
     private const BODY_DIGEST = '~^(?:sha-256|sha-512)=:[A-Za-z0-9+/]+={0,2}:$~D';
     private const BASE64URL = '/^[A-Za-z0-9_-]+$/D';
     private const VERIFICATION_ID = '/^agv_[0-9a-f]{32}$/D';
+    // An agent session token: `ags_` + base64url of 32 bytes. A secret: never echoed in an error.
+    private const SESSION_TOKEN = '/^ags_[A-Za-z0-9_-]{43}$/D';
+    // The signing key id (`keyid`) of an agent call: 1-128 visible ASCII characters.
+    private const AGENT_KEY_ID = '/^[\x21-\x7e]{1,128}$/D';
+    // Characters a masked recipient display cannot hold (C0 / C1 controls, line and paragraph separators).
+    private const DISPLAY_CONTROL = '/[\x{0000}-\x{001f}\x{007f}-\x{009f}\x{2028}\x{2029}]/u';
+    private const DISPLAY_TRIM = '/(*UCP)^[\s\x{FEFF}]+|[\s\x{FEFF}]+$/u';
+    private const MIN_SESSION_TTL = 60;
+    private const MAX_SESSION_TTL = 86400;
+    private const MIN_SESSION_IDLE = 60;
+    private const MAX_SESSION_IDLE = 3600;
+    private const SESSION_FILTER_STATUSES = ['active', 'ended', 'expired'];
     private const MAX_SIGNATURE_HEADER = 8192;
     private const MAX_BODY_DIGEST = 160;
     private const MAX_AUTHORITY = 255;
@@ -75,9 +87,21 @@ final class IdentityAgentRequest
         'RS256' => ['kty' => 'RSA', 'crv' => null, 'members' => ['n', 'e']],
         'EdDSA' => ['kty' => 'OKP', 'crv' => 'Ed25519', 'members' => ['x']],
     ];
+    /** A mandate is granted to the publisher's agent; the server refuses `agent.actorId` on creation. */
+    private const AGENT_ACTOR_NOT_SUPPORTED = "agent.actorId is not supported: a mandate is granted to the publisher's agent (agent.issuerId).";
     /** The `status` filter of a mandate's reservations (`rejected` holds are not listed). */
     private const RESERVATION_FILTER_STATUSES = ['reserved', 'committed', 'released', 'expired'];
-    private const VERIFICATION_FILTERS = ['limit', 'cursor', 'classification', 'mandateId', 'action', 'recommendation', 'createdFrom', 'createdTo'];
+    /** A publisher directory entry id (lower case, digits, `.` `_` `-`; at most 64). */
+    private const DIRECTORY_ID = '/^[a-z0-9][a-z0-9._-]{0,63}$/D';
+    /** One label of an agent endpoint domain (the server's rule). */
+    private const DOMAIN_LABEL = '/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/D';
+    private const MAX_DOMAIN_INPUT = 260;
+    private const MAX_DOMAIN_HOST = 253;
+    private const NO_MONEY_LIMITS = 'limits.perTransactionMax, limits.totalMax and limits.currency are required unless actions lists only '
+        . 'catalog actions that carry no amount (a no-money mandate).';
+    private const VERIFICATION_FILTERS = [
+        'limit', 'cursor', 'classification', 'mandateId', 'action', 'recommendation', 'sessionId', 'createdFrom', 'createdTo',
+    ];
     private const ALLOW_LIST_FIELDS = ['recipientRefs', 'instrumentRefs', 'institutionRefs'];
 
     private function __construct()
@@ -149,16 +173,198 @@ final class IdentityAgentRequest
         if ($digest !== null) {
             $out['argumentsDigest'] = $digest;
         }
+        if (self::given($body['sessionToken'] ?? null)) {
+            $out['sessionToken'] = self::sessionToken($body['sessionToken']);
+        }
+        if (array_key_exists('include', $body)) {
+            $include = self::verifyInclude($body['include']);
+            if ($include !== []) {
+                $out['include'] = $include;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * `include` of `agents->verify()`: a list of distinct `trust` /
+     * `agentHistory`. An empty list is not sent.
+     *
+     * @param mixed $value
+     * @return list<string>
+     */
+    public static function verifyInclude($value): array
+    {
+        $values = IdentityAgentValues::IDENTITY_AGENT_VERIFY_INCLUDE_VALUES;
+        $entries = self::listOf($value, 'include', count($values));
+        $seen = [];
+        foreach ($entries as $index => $entry) {
+            $field = 'include[' . $index . ']';
+            self::oneOf($entry, $field, $values);
+            if (in_array($entry, $seen, true)) {
+                throw new ConfigurationException($field . ' is listed twice.');
+            }
+            $seen[] = $entry;
+        }
+
+        return $seen;
+    }
+
+    /**
+     * An agent session token (`ags_` + 43 base64url characters), as the agent
+     * presented it. The error names the field only: the token is a secret.
+     *
+     * @param mixed $value
+     */
+    public static function sessionToken($value, string $field = 'sessionToken'): string
+    {
+        if (!is_string($value) || preg_match(self::SESSION_TOKEN, $value) !== 1) {
+            throw new ConfigurationException($field . ' has an invalid format.');
+        }
+
+        return $value;
+    }
+
+    /**
+     * An agent session id: the `session.id` of `agents->openSession()`.
+     *
+     * @param mixed $value
+     */
+    public static function sessionId($value): string
+    {
+        return self::uuid($value, 'sessionId');
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agents/sessions`: `{ agentProof, surface,
+     * mandateId, subjectRef, idempotencyKey, ttlSeconds?, idleTimeoutSeconds?,
+     * context?: { toolName? } }`. `ttlSeconds` 60-86400 (server default 900),
+     * `idleTimeoutSeconds` 60-3600.
+     *
+     * @param mixed $request
+     * @return array<string,mixed>
+     */
+    public static function openSessionBody($request): array
+    {
+        $body = self::closed($request, 'agents.openSession request', IdentityAgentValues::IDENTITY_AGENT_SESSION_OPEN_FIELDS);
+        if (!array_key_exists('agentProof', $body)) {
+            throw new ConfigurationException('agentProof is required.');
+        }
+        $out = [
+            'agentProof' => self::agentProof($body['agentProof']),
+            'surface' => self::oneOf($body['surface'] ?? null, 'surface', IdentityAgentValues::IDENTITY_AGENT_SURFACES),
+            'mandateId' => self::mandateId($body['mandateId'] ?? null),
+            'subjectRef' => (string) self::reference($body['subjectRef'] ?? null, 'subjectRef', true),
+            'idempotencyKey' => (string) self::text($body['idempotencyKey'] ?? null, 'idempotencyKey', self::IDEMPOTENCY_KEY, null, true),
+        ];
+        if (array_key_exists('ttlSeconds', $body)) {
+            $out['ttlSeconds'] = self::integer($body['ttlSeconds'], 'ttlSeconds', self::MIN_SESSION_TTL, self::MAX_SESSION_TTL);
+        }
+        if (array_key_exists('idleTimeoutSeconds', $body)) {
+            $out['idleTimeoutSeconds'] = self::integer($body['idleTimeoutSeconds'], 'idleTimeoutSeconds', self::MIN_SESSION_IDLE, self::MAX_SESSION_IDLE);
+        }
+        if (array_key_exists('context', $body)) {
+            $context = self::closed($body['context'], 'context', IdentityAgentValues::IDENTITY_AGENT_SESSION_OPEN_CONTEXT_FIELDS);
+            $toolName = self::text($context['toolName'] ?? null, 'context.toolName', self::TOOL_NAME);
+            if ($toolName !== null) {
+                $out['context'] = ['toolName' => $toolName];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agents/sessions/introspect`:
+     * `{ sessionToken, agentProof? }`.
+     *
+     * @param mixed $request
+     * @return array<string,mixed>
+     */
+    public static function introspectSessionBody($request): array
+    {
+        $body = self::closed($request, 'agents.introspectSession request', IdentityAgentValues::IDENTITY_AGENT_SESSION_INTROSPECT_FIELDS);
+        if (!self::given($body['sessionToken'] ?? null)) {
+            throw new ConfigurationException('sessionToken is required.');
+        }
+        $out = ['sessionToken' => self::sessionToken($body['sessionToken'])];
+        if (array_key_exists('agentProof', $body)) {
+            $out['agentProof'] = self::agentProof($body['agentProof']);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agents/sessions/{sessionId}/refresh`:
+     * `{ idempotencyKey, ttlSeconds? }` (60-86400).
+     *
+     * @param mixed $options
+     * @return array<string,int|string>
+     */
+    public static function refreshSessionBody($options): array
+    {
+        $body = self::closed($options, 'agents.refreshSession options', IdentityAgentValues::IDENTITY_AGENT_SESSION_REFRESH_FIELDS);
+        $out = ['idempotencyKey' => (string) self::text($body['idempotencyKey'] ?? null, 'idempotencyKey', self::IDEMPOTENCY_KEY, null, true)];
+        if (array_key_exists('ttlSeconds', $body)) {
+            $out['ttlSeconds'] = self::integer($body['ttlSeconds'], 'ttlSeconds', self::MIN_SESSION_TTL, self::MAX_SESSION_TTL);
+        }
+
+        return $out;
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agents/sessions/{sessionId}/end`:
+     * `{ endReason? }` (`logout` by default, or `ended_by_merchant`). Without a
+     * reason the body is `{}`.
+     *
+     * @param mixed $options
+     * @return array<string,string>|\stdClass
+     */
+    public static function endSessionBody($options)
+    {
+        $body = self::closed($options ?? [], 'agents.endSession options', IdentityAgentValues::IDENTITY_AGENT_SESSION_END_FIELDS);
+        if (!self::given($body['endReason'] ?? null)) {
+            return new \stdClass();
+        }
+
+        return ['endReason' => self::oneOf($body['endReason'], 'endReason', IdentityAgentValues::IDENTITY_AGENT_SESSION_REQUESTED_END_REASONS)];
+    }
+
+    /**
+     * Filters of `agentMandates->listSessions()`: `limit` (1-100), `cursor`,
+     * `status` (`active`, `ended`, `expired`).
+     *
+     * @param mixed $filters
+     * @return array<string,int|string>
+     */
+    public static function sessionListQuery($filters): array
+    {
+        $query = self::closed($filters ?? [], 'agentMandates.listSessions filters', ['limit', 'cursor', 'status']);
+        $out = [];
+        if (array_key_exists('limit', $query)) {
+            $out['limit'] = self::pageLimit($query['limit']);
+        }
+        $cursor = self::text($query['cursor'] ?? null, 'cursor', null, self::MAX_CURSOR);
+        if ($cursor !== null) {
+            $out['cursor'] = $cursor;
+        }
+        if (self::given($query['status'] ?? null)) {
+            $out['status'] = self::oneOf($query['status'], 'status', self::SESSION_FILTER_STATUSES);
+        }
 
         return $out;
     }
 
     /**
      * Body of `POST /api/v1/identity/agents/reservations/{reservationId}/commit`:
-     * `{ amount?, argumentsDigest?, idempotencyKey, confirmation? }`. `amount`
-     * and `argumentsDigest` must be the ones the reservation was made with;
-     * `confirmation` is the passkey assertion of a challenge made for this
-     * reservation.
+     * `{ amount?, argumentsDigest?, idempotencyKey, confirmation?, currency?,
+     * action?, recipientRef?, agentKeyId? }`. `amount` and `argumentsDigest`
+     * must be the ones the reservation was made with; `confirmation` is the
+     * passkey assertion of a challenge made for this reservation. `currency`,
+     * `action`, `recipientRef` (hashed by the server, not stored) and
+     * `agentKeyId` (the signing key id of the agent call that runs the tool)
+     * are checked only when sent: each must match the hold.
      *
      * @param mixed $options
      * @return array<string,mixed>
@@ -178,8 +384,86 @@ final class IdentityAgentRequest
         if (array_key_exists('confirmation', $body)) {
             $out['confirmation'] = self::confirmation($body['confirmation']);
         }
+        $binding = [
+            'currency' => self::text($body['currency'] ?? null, 'currency', self::CURRENCY),
+            'action' => self::text($body['action'] ?? null, 'action', self::ACTION_CODE),
+            'recipientRef' => self::reference($body['recipientRef'] ?? null, 'recipientRef', false),
+            'agentKeyId' => self::text($body['agentKeyId'] ?? null, 'agentKeyId', self::AGENT_KEY_ID),
+        ];
+        foreach ($binding as $key => $value) {
+            if ($value !== null) {
+                $out[$key] = $value;
+            }
+        }
 
         return $out;
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agents/reservations/{reservationId}/confirmation-challenge`:
+     * `{ recipientDisplay? }`. Null (or no `recipientDisplay`) sends no body.
+     *
+     * @param mixed $options
+     * @return array<string,string>|null
+     */
+    public static function reservationChallengeBody($options): ?array
+    {
+        if ($options === null) {
+            return null;
+        }
+        $body = self::closed(
+            $options,
+            'agents.createReservationConfirmationChallenge options',
+            IdentityAgentValues::IDENTITY_AGENT_RESERVATION_CHALLENGE_FIELDS
+        );
+        if (!array_key_exists('recipientDisplay', $body)) {
+            return null;
+        }
+
+        return ['recipientDisplay' => self::recipientDisplay($body['recipientDisplay'])];
+    }
+
+    /**
+     * `recipientDisplay`: the recipient as you show it to the user, masked by
+     * you (`TR** **** **** **** **** **26`, `A*** Y****`). A string of 1-128
+     * characters (UTF-16 units, after trimming), no control characters and at
+     * most 6 digits: an unmasked account, card or phone number is refused. The
+     * error never contains the value. Sent as given.
+     *
+     * @param mixed $value
+     */
+    public static function recipientDisplay($value): string
+    {
+        if (!is_string($value)) {
+            throw new ConfigurationException('recipientDisplay must be a string.');
+        }
+        $max = IdentityAgentValues::IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_LENGTH;
+        $display = preg_replace(self::DISPLAY_TRIM, '', $value);
+        if (!is_string($display)) {
+            throw new ConfigurationException('recipientDisplay has an invalid format.');
+        }
+        if ($display === '' || self::utf16Length($value) > $max) {
+            throw new ConfigurationException('recipientDisplay must be 1 to ' . $max . ' characters.');
+        }
+        if (preg_match(self::DISPLAY_CONTROL, $display) !== 0) {
+            throw new ConfigurationException('recipientDisplay has an invalid format.');
+        }
+        $digits = preg_match_all('/\p{Nd}/u', $display);
+        $maxDigits = IdentityAgentValues::IDENTITY_AGENT_RECIPIENT_DISPLAY_MAX_DIGITS;
+        if ($digits === false || $digits > $maxDigits) {
+            throw new ConfigurationException('recipientDisplay must be masked: at most ' . $maxDigits . ' digits.');
+        }
+
+        return $value;
+    }
+
+    private static function utf16Length(string $value): int
+    {
+        if (function_exists('mb_convert_encoding')) {
+            return intdiv(strlen((string) mb_convert_encoding($value, 'UTF-16LE', 'UTF-8')), 2);
+        }
+
+        return self::length($value);
     }
 
     /**
@@ -254,14 +538,17 @@ final class IdentityAgentRequest
 
     /**
      * Body of `POST /api/v1/identity/agent-mandates`:
-     * `{ subject: { type: 'account', id }, agent: { issuerId, actorId? },
+     * `{ subject: { type: 'account', id }, agent: { issuerId },
      *    limits: { perTransactionMax, totalMax, currency, maxCount? },
      *    scope?: { productContexts?, recipientRefs? }, validFrom?, validUntil,
-     *    actions?, tools?, audience?, velocity?, confirmationAbove?, confirmation? }`.
+     *    actions?, tools?, audience?, velocity?, confirmationAbove?, integrity?,
+     *    confirmation? }`.
      * `perTransactionMax` cannot exceed `totalMax` (compared exactly). A
      * mandate without `actions`, `tools`, `audience`, `velocity` and
-     * `confirmationAbove` behaves as before. `confirmation` is the passkey
-     * assertion of a challenge made with the same body.
+     * `confirmationAbove` behaves as before. `integrity: { requireBodyBound }`
+     * (a boolean, required inside `integrity`) asks for agent signatures that
+     * cover the request body. `confirmation` is the passkey assertion of a
+     * challenge made with the same body.
      *
      * @param mixed $request
      * @return array<string,mixed>
@@ -276,33 +563,20 @@ final class IdentityAgentRequest
         }
         $subjectId = self::reference($subject['id'] ?? null, 'subject.id', true);
 
-        $agent = self::closed($body['agent'] ?? null, 'agent', ['issuerId', 'actorId']);
+        $rawAgent = $body['agent'] ?? null;
+        if (($rawAgent instanceof \stdClass && property_exists($rawAgent, 'actorId'))
+            || (is_array($rawAgent) && array_key_exists('actorId', $rawAgent))) {
+            throw new ConfigurationException(self::AGENT_ACTOR_NOT_SUPPORTED);
+        }
+        $agent = self::closed($rawAgent, 'agent', ['issuerId']);
         $outAgent = ['issuerId' => self::text($agent['issuerId'] ?? null, 'agent.issuerId', self::AGENT_ID, null, true)];
-        $actorId = self::text($agent['actorId'] ?? null, 'agent.actorId', self::AGENT_ID);
-        if ($actorId !== null) {
-            $outAgent['actorId'] = $actorId;
-        }
 
-        $limits = self::closed($body['limits'] ?? null, 'limits', ['perTransactionMax', 'totalMax', 'currency', 'maxCount']);
-        $perTransactionMax = Money::positive($limits['perTransactionMax'] ?? null, 'limits.perTransactionMax');
-        $totalMax = Money::positive($limits['totalMax'] ?? null, 'limits.totalMax');
-        if (Money::compare($perTransactionMax, $totalMax) > 0) {
-            throw new ConfigurationException('limits.perTransactionMax cannot exceed limits.totalMax.');
-        }
-        $outLimits = [
-            'perTransactionMax' => $perTransactionMax,
-            'totalMax' => $totalMax,
-            'currency' => self::currency($limits['currency'] ?? null, 'limits.currency'),
-        ];
-        if (array_key_exists('maxCount', $limits)) {
-            $count = $limits['maxCount'];
-            if (!is_int($count) || $count < 1 || $count > self::MAX_COUNT) {
-                throw new ConfigurationException('limits.maxCount must be an integer from 1 to ' . self::MAX_COUNT . '.');
-            }
-            $outLimits['maxCount'] = $count;
-        }
+        $outLimits = self::mandateLimits($body);
 
-        $out = ['subject' => ['type' => 'account', 'id' => $subjectId], 'agent' => $outAgent, 'limits' => $outLimits];
+        $out = ['subject' => ['type' => 'account', 'id' => $subjectId], 'agent' => $outAgent];
+        if ($outLimits !== null) {
+            $out['limits'] = $outLimits;
+        }
         if (array_key_exists('scope', $body)) {
             $out['scope'] = self::scope($body['scope']);
         }
@@ -331,9 +605,162 @@ final class IdentityAgentRequest
         if (array_key_exists('confirmationAbove', $body)) {
             $out['confirmationAbove'] = self::nonnegativeMinor($body['confirmationAbove'], 'confirmationAbove');
         }
+        if (array_key_exists('integrity', $body)) {
+            $integrity = self::closed($body['integrity'], 'integrity', IdentityAgentValues::IDENTITY_AGENT_MANDATE_INTEGRITY_FIELDS);
+            $out['integrity'] = [
+                'requireBodyBound' => self::boolean($integrity['requireBodyBound'] ?? null, 'integrity.requireBodyBound'),
+            ];
+        }
+        if (array_key_exists('delegation', $body)) {
+            $out['delegation'] = self::delegationSettings($body['delegation']);
+        }
+        if (!isset($out['limits']['perTransactionMax'])) {
+            self::checkNoMoneyRules($out);
+        }
         if (array_key_exists('confirmation', $body)) {
             $out['confirmation'] = self::confirmation($body['confirmation']);
         }
+
+        return $out;
+    }
+
+    /**
+     * `limits` of a mandate. `perTransactionMax`, `totalMax` and `currency` go
+     * together; all three (or `limits` itself) may be left out only when
+     * `actions` lists catalog actions alone (a no-money mandate; the server
+     * checks that none carries an amount). Null when nothing is to be sent.
+     *
+     * @param array<string,mixed> $body
+     * @return array<string,int|string>|null
+     */
+    private static function mandateLimits(array $body): ?array
+    {
+        $limits = array_key_exists('limits', $body)
+            ? self::closed($body['limits'], 'limits', IdentityAgentValues::IDENTITY_AGENT_MANDATE_LIMITS_FIELDS)
+            : [];
+        $out = [];
+        if (array_key_exists('perTransactionMax', $limits) || array_key_exists('totalMax', $limits) || array_key_exists('currency', $limits)) {
+            $out['perTransactionMax'] = Money::positive($limits['perTransactionMax'] ?? null, 'limits.perTransactionMax');
+            $out['totalMax'] = Money::positive($limits['totalMax'] ?? null, 'limits.totalMax');
+            if (Money::compare($out['perTransactionMax'], $out['totalMax']) > 0) {
+                throw new ConfigurationException('limits.perTransactionMax cannot exceed limits.totalMax.');
+            }
+            $out['currency'] = self::currency($limits['currency'] ?? null, 'limits.currency');
+        } elseif (!self::onlyCatalogActions($body['actions'] ?? null)) {
+            throw new ConfigurationException(self::NO_MONEY_LIMITS);
+        }
+        if (array_key_exists('maxCount', $limits)) {
+            $count = $limits['maxCount'];
+            if (!is_int($count) || $count < 1 || $count > self::MAX_COUNT) {
+                throw new ConfigurationException('limits.maxCount must be an integer from 1 to ' . self::MAX_COUNT . '.');
+            }
+            $out['maxCount'] = $count;
+        }
+
+        return $out === [] ? null : $out;
+    }
+
+    /**
+     * True for a non-empty `actions` list whose every code is in the action
+     * catalog (no `custom:` code).
+     *
+     * @param mixed $actions
+     */
+    private static function onlyCatalogActions($actions): bool
+    {
+        if (!is_array($actions) || $actions === [] || !self::isList($actions)) {
+            return false;
+        }
+        foreach ($actions as $action) {
+            if ($action instanceof \stdClass) {
+                $action = get_object_vars($action);
+            }
+            if (!is_array($action) || !in_array($action['code'] ?? null, IdentityAgentValues::IDENTITY_AGENT_ACTIONS, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * A no-money mandate cannot carry `confirmationAbove` or
+     * `velocity[].maxAmount` (the server refuses them).
+     *
+     * @param array<string,mixed> $out
+     */
+    private static function checkNoMoneyRules(array $out): void
+    {
+        if (array_key_exists('confirmationAbove', $out)) {
+            throw new ConfigurationException('confirmationAbove needs the money limits (limits.perTransactionMax, totalMax, currency).');
+        }
+        foreach ($out['velocity'] ?? [] as $index => $rule) {
+            if (is_array($rule) && array_key_exists('maxAmount', $rule)) {
+                throw new ConfigurationException(
+                    'velocity[' . $index . '].maxAmount needs the money limits (limits.perTransactionMax, totalMax, currency).'
+                );
+            }
+        }
+    }
+
+    /**
+     * `delegation`: `allowed`, `maxDepth`? — `allowed: true` needs `maxDepth`
+     * (1-3); `allowed: false` takes none.
+     *
+     * @param mixed $value
+     * @return array<string,bool|int>
+     */
+    private static function delegationSettings($value): array
+    {
+        $delegation = self::closed($value, 'delegation', IdentityAgentValues::IDENTITY_AGENT_MANDATE_DELEGATION_FIELDS);
+        $allowed = self::boolean($delegation['allowed'] ?? null, 'delegation.allowed');
+        if (!$allowed) {
+            if (array_key_exists('maxDepth', $delegation)) {
+                throw new ConfigurationException('delegation.maxDepth is only accepted with allowed: true.');
+            }
+
+            return ['allowed' => false];
+        }
+        if (!array_key_exists('maxDepth', $delegation)) {
+            throw new ConfigurationException('delegation.maxDepth is required with allowed: true.');
+        }
+
+        return [
+            'allowed' => true,
+            'maxDepth' => self::integer(
+                $delegation['maxDepth'],
+                'delegation.maxDepth',
+                IdentityAgentValues::IDENTITY_AGENT_DELEGATION_MIN_DEPTH,
+                IdentityAgentValues::IDENTITY_AGENT_DELEGATION_MAX_DEPTH
+            ),
+        ];
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agent-mandates/{mandateId}/delegations`:
+     * the create body of the delegated mandate, checked as
+     * {@see createMandateBody()} does (`confirmation` is not accepted), plus
+     * `agentProof` (the delegating agent's HTTP message signature, required)
+     * and `idempotencyKey` (required).
+     *
+     * @param mixed $request
+     * @return array<string,mixed>
+     */
+    public static function delegationBody($request): array
+    {
+        $body = self::closed($request, 'agentMandates.createDelegation request', IdentityAgentValues::IDENTITY_AGENT_DELEGATION_CREATE_FIELDS);
+        if (!array_key_exists('agentProof', $body)) {
+            throw new ConfigurationException('agentProof is required.');
+        }
+        $agentProof = self::agentProof($body['agentProof']);
+        if (!is_array($agentProof) || !isset($agentProof['httpSignature'])) {
+            throw new ConfigurationException('agentProof.httpSignature is required: the delegating agent signs the request.');
+        }
+        $idempotencyKey = self::text($body['idempotencyKey'] ?? null, 'idempotencyKey', self::IDEMPOTENCY_KEY, null, true);
+        unset($body['agentProof'], $body['idempotencyKey']);
+        $out = self::createMandateBody($body);
+        $out['agentProof'] = $agentProof;
+        $out['idempotencyKey'] = $idempotencyKey;
 
         return $out;
     }
@@ -360,14 +787,15 @@ final class IdentityAgentRequest
     }
 
     /**
-     * Filters of `agentMandates->list()`: `limit` (1-100), `cursor`, `status`.
+     * Filters of `agentMandates->list()`: `limit` (1-100), `cursor`, `status`,
+     * `parentMandateId` (the direct delegated mandates of one mandate).
      *
      * @param mixed $filters
      * @return array<string,int|string>
      */
     public static function mandateListQuery($filters): array
     {
-        $query = self::closed($filters ?? [], 'agentMandates.list filters', ['limit', 'cursor', 'status']);
+        $query = self::closed($filters ?? [], 'agentMandates.list filters', ['limit', 'cursor', 'status', 'parentMandateId']);
         $out = [];
         if (array_key_exists('limit', $query)) {
             $out['limit'] = self::pageLimit($query['limit']);
@@ -378,6 +806,9 @@ final class IdentityAgentRequest
         }
         if (self::given($query['status'] ?? null)) {
             $out['status'] = self::oneOf($query['status'], 'status', IdentityAgentValues::IDENTITY_AGENT_MANDATE_STATUSES);
+        }
+        if (self::given($query['parentMandateId'] ?? null)) {
+            $out['parentMandateId'] = self::uuid($query['parentMandateId'], 'parentMandateId');
         }
 
         return $out;
@@ -410,9 +841,9 @@ final class IdentityAgentRequest
 
     /**
      * Filters of `agents->listVerifications()`: `limit` (1-100), `cursor`,
-     * `classification`, `mandateId`, `action`, `recommendation`, `createdFrom`,
-     * `createdTo` (ISO 8601 string or `DateTimeInterface`; `createdFrom` not
-     * after `createdTo`).
+     * `classification`, `mandateId`, `action`, `recommendation`, `sessionId`,
+     * `createdFrom`, `createdTo` (ISO 8601 string or `DateTimeInterface`;
+     * `createdFrom` not after `createdTo`).
      *
      * @param mixed $filters
      * @return array<string,int|string>
@@ -444,6 +875,9 @@ final class IdentityAgentRequest
                 'recommendation',
                 IdentityAgentValues::IDENTITY_AGENT_RECOMMENDATION_DECISIONS
             );
+        }
+        if (self::given($query['sessionId'] ?? null)) {
+            $out['sessionId'] = self::sessionId($query['sessionId']);
         }
         foreach (['createdFrom', 'createdTo'] as $name) {
             $instant = self::instant($query[$name] ?? null, $name, false);
@@ -607,6 +1041,213 @@ final class IdentityAgentRequest
     }
 
     /**
+     * Body of `POST /api/v1/identity/agent-mandates/search`: `subjectRef`
+     * (required, your customer id), `status`?, `issuerId`?, `limit`? (1-100),
+     * `cursor`?. The customer id travels in the body, never in the URL; the
+     * error never contains it.
+     *
+     * @param mixed $request
+     * @return array<string,mixed>
+     */
+    public static function mandateSearchBody($request): array
+    {
+        $body = self::closed($request, 'agentMandates.search request', IdentityAgentValues::IDENTITY_AGENT_MANDATE_SEARCH_FIELDS);
+        $out = ['subjectRef' => (string) self::reference($body['subjectRef'] ?? null, 'subjectRef', true)];
+        if (self::given($body['status'] ?? null)) {
+            $out['status'] = self::oneOf($body['status'], 'status', IdentityAgentValues::IDENTITY_AGENT_MANDATE_STATUSES);
+        }
+        $issuerId = self::text($body['issuerId'] ?? null, 'issuerId', self::AGENT_ID);
+        if ($issuerId !== null) {
+            $out['issuerId'] = $issuerId;
+        }
+        if (array_key_exists('limit', $body)) {
+            $out['limit'] = self::pageLimit($body['limit']);
+        }
+        $cursor = self::text($body['cursor'] ?? null, 'cursor', null, self::MAX_CURSOR);
+        if ($cursor !== null) {
+            $out['cursor'] = $cursor;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agent-mandates/revoke-all`: exactly one of
+     * `subjectRef` (your customer id; hashed by the server, never stored) or
+     * `issuerId`, plus `reason`? (at most 256 characters). The error never
+     * contains the customer id.
+     *
+     * @param mixed $request
+     * @return array<string,string>
+     */
+    public static function revokeAllBody($request): array
+    {
+        $body = self::closed($request, 'agentMandates.revokeAll request', IdentityAgentValues::IDENTITY_AGENT_REVOKE_ALL_FIELDS);
+        $subjectRef = self::reference($body['subjectRef'] ?? null, 'subjectRef', false);
+        $issuerId = self::text($body['issuerId'] ?? null, 'issuerId', self::AGENT_ID);
+        if (($subjectRef === null) === ($issuerId === null)) {
+            throw new ConfigurationException('Exactly one of subjectRef or issuerId is required.');
+        }
+        $out = $subjectRef !== null ? ['subjectRef' => $subjectRef] : ['issuerId' => (string) $issuerId];
+        $reason = self::text($body['reason'] ?? null, 'reason', null, self::MAX_REASON);
+        if ($reason !== null) {
+            $out['reason'] = $reason;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Body of `PUT /api/v1/identity/agents/policy/emergency-stop`: `suspended`,
+     * `reason`? (at most 256 characters; required when turning the stop on).
+     *
+     * @param mixed $request
+     * @return array<string,bool|string>
+     */
+    public static function emergencyStopBody($request): array
+    {
+        $body = self::closed($request, 'agents.setEmergencyStop request', IdentityAgentValues::IDENTITY_AGENT_EMERGENCY_STOP_FIELDS);
+        $out = ['suspended' => self::boolean($body['suspended'] ?? null, 'suspended')];
+        $reason = self::text($body['reason'] ?? null, 'reason', null, self::MAX_REASON, $out['suspended']);
+        if ($reason !== null && trim($reason) !== '') {
+            $out['reason'] = $reason;
+        } elseif ($out['suspended']) {
+            throw new ConfigurationException('reason is required.');
+        }
+
+        return $out;
+    }
+
+    /**
+     * An agent publisher id: 1-128 of `A-Z a-z 0-9 . _ : / @ -`.
+     *
+     * @param mixed $value
+     */
+    public static function issuerId($value): string
+    {
+        return (string) self::text(is_string($value) ? trim($value) : $value, 'issuerId', self::AGENT_ID, null, true);
+    }
+
+    /**
+     * Query of `agents->getIssuerHistory()`: `keyId`? (a signing key id of the
+     * publisher, same format as `issuerId`).
+     *
+     * @param mixed $options
+     * @return array<string,string>
+     */
+    public static function issuerHistoryQuery($options): array
+    {
+        $query = self::closed($options ?? [], 'agents.getIssuerHistory options', ['keyId']);
+        $keyId = self::text($query['keyId'] ?? null, 'keyId', self::AGENT_ID);
+
+        return $keyId === null ? [] : ['keyId' => $keyId];
+    }
+
+    /**
+     * An agent endpoint domain, checked as the server does: a host name with
+     * an optional port (`mcp.shop.example`, `api.shop.example:8443`); no
+     * scheme, path, query, user info, whitespace, wildcard or IP address; at
+     * least two labels of 1-63 `a-z 0-9 -` (not starting or ending with `-`),
+     * at most 253 characters, the last label not all digits; port 1-65535
+     * without a leading zero. Upper case and a trailing dot are accepted.
+     * Returns the value as given.
+     *
+     * @param mixed $raw
+     */
+    public static function endpointDomain($raw): string
+    {
+        if (!is_string($raw) || trim($raw) === '') {
+            throw new ConfigurationException('domain is required.');
+        }
+        if (self::length($raw) > self::MAX_DOMAIN_INPUT) {
+            throw new ConfigurationException('domain is longer than ' . self::MAX_DOMAIN_INPUT . ' characters.');
+        }
+        $value = strtolower(trim($raw));
+        if (strpos($value, '://') !== false) {
+            throw new ConfigurationException('domain must not have a scheme (https://).');
+        }
+        if (preg_match('/\s/u', $value) === 1) {
+            throw new ConfigurationException('domain must not contain whitespace.');
+        }
+        if (strpos($value, '*') !== false) {
+            throw new ConfigurationException('domain must not be a wildcard.');
+        }
+        if (strpos($value, '@') !== false) {
+            throw new ConfigurationException('domain must not contain user info.');
+        }
+        if (preg_match('~[/?#]~', $value) === 1) {
+            throw new ConfigurationException('domain must not have a path, query or fragment.');
+        }
+        if (substr($value, 0, 1) === '[') {
+            throw new ConfigurationException('domain must be a host name, not an IP address.');
+        }
+        $colon = strrpos($value, ':');
+        if ($colon !== false) {
+            $port = substr($value, $colon + 1);
+            $value = substr($value, 0, $colon);
+            if (preg_match('/^[0-9]{1,5}$/D', $port) !== 1 || (int) $port < 1 || (int) $port > 65535 || $port[0] === '0') {
+                throw new ConfigurationException('domain has an invalid port.');
+            }
+            if (strpos($value, ':') !== false) {
+                throw new ConfigurationException('domain must be a host name, not an IP address.');
+            }
+        }
+        if (substr($value, -1) === '.') {
+            $value = substr($value, 0, -1);
+        }
+        if (filter_var($value, FILTER_VALIDATE_IP) !== false) {
+            throw new ConfigurationException('domain must be a host name, not an IP address.');
+        }
+        $labels = explode('.', $value);
+        $invalid = $value === '' || strlen($value) > self::MAX_DOMAIN_HOST || count($labels) < 2
+            || preg_match('/^[0-9]+$/D', $labels[count($labels) - 1]) === 1;
+        foreach ($labels as $label) {
+            if (preg_match(self::DOMAIN_LABEL, $label) !== 1) {
+                $invalid = true;
+            }
+        }
+        if ($invalid) {
+            throw new ConfigurationException('domain has an invalid host name.');
+        }
+
+        return $raw;
+    }
+
+    /**
+     * Body of `POST /api/v1/identity/agents/endpoint-domains`: `domain`.
+     *
+     * @param mixed $request
+     * @return array<string,string>
+     */
+    public static function endpointDomainBody($request): array
+    {
+        $body = self::closed($request, 'agents.addEndpointDomain request', IdentityAgentValues::IDENTITY_AGENT_ENDPOINT_DOMAIN_FIELDS);
+
+        return ['domain' => self::endpointDomain($body['domain'] ?? null)];
+    }
+
+    /**
+     * An endpoint domain id: the `id` of a listed or added domain.
+     *
+     * @param mixed $value
+     */
+    public static function endpointDomainId($value): string
+    {
+        return self::uuid($value, 'domainId');
+    }
+
+    /**
+     * A publisher directory entry id: 1-64 of `a-z 0-9 . _ -`, starting with a
+     * letter or digit.
+     *
+     * @param mixed $value
+     */
+    public static function directoryId($value): string
+    {
+        return (string) self::text(is_string($value) ? trim($value) : $value, 'directoryId', self::DIRECTORY_ID, null, true);
+    }
+
+    /**
      * Body of `agentMandates->revoke()`: `{ reason? }` (at most 256 characters).
      * Without a reason the body is `{}`.
      *
@@ -748,7 +1389,7 @@ final class IdentityAgentRequest
     }
 
     /**
-     * `actions`: 1-50 `{ code, attributes?, limits?, requiresConfirmation? }`,
+     * `actions`: 1-50 `{ code, attributes?, limits?, requiresConfirmation?, requireBodyBound? }`,
      * each code once.
      *
      * @param mixed $value
@@ -761,7 +1402,7 @@ final class IdentityAgentRequest
         $out = [];
         foreach ($entries as $index => $entry) {
             $field = 'actions[' . $index . ']';
-            $action = self::closed($entry, $field, ['code', 'attributes', 'limits', 'requiresConfirmation']);
+            $action = self::closed($entry, $field, IdentityAgentValues::IDENTITY_AGENT_MANDATE_ACTION_FIELDS);
             $code = (string) self::text($action['code'] ?? null, $field . '.code', self::ACTION_CODE, null, true);
             if (isset($seen[$code])) {
                 throw new ConfigurationException($field . '.code is listed twice.');
@@ -776,6 +1417,9 @@ final class IdentityAgentRequest
             }
             if (array_key_exists('requiresConfirmation', $action)) {
                 $rule['requiresConfirmation'] = self::boolean($action['requiresConfirmation'], $field . '.requiresConfirmation');
+            }
+            if (array_key_exists('requireBodyBound', $action)) {
+                $rule['requireBodyBound'] = self::boolean($action['requireBodyBound'], $field . '.requireBodyBound');
             }
             $out[] = $rule;
         }
