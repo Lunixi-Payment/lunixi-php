@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.1 — 2026-12-13
+
+- CodeIgniter example: `codeigniter4/framework` 4.7.7 (4.7.6 is withdrawn by security advisories and no longer installs). No change to the installed package.
+
 ## 2.9.0 — 2026-12-13
 
 - `identity` analysis (`analyzeSync` / `analyze`, `AnalyzeRequest::withTelemetry()`) accepts `telemetry` (an object, forwarded as given). Put the interaction trace the Web SDK returns from `Lunixi.identity.agentSignals.snapshot()` in `telemetry.agentSignals` when your server requests the analysis, so the answer's `agent` block is filled for pages that do not call `analyze()` in the browser. `The analysis body` gains `telemetry`.
