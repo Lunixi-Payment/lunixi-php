@@ -121,8 +121,11 @@ final class IdentityClientTest extends TestCase
         $this->assertNotSame($first, $second);
         $this->assertArrayNotHasKey('requestNonce', $req->toArray());
 
-        $identity->analyzeSync((new AnalyzeRequest())->withRequestNonce('nonce-fixture-1'));
-        $this->assertSame('nonce-fixture-1', json_decode((string) $http->lastCall()['body'], true)['requestNonce']);
+        $identity->analyzeSync((new AnalyzeRequest())->withRequestNonce('nonce-fixture-1')
+            ->withTelemetry(['agentSignals' => ['schemaVersion' => 1]]));
+        $sent = json_decode((string) $http->lastCall()['body'], true);
+        $this->assertSame('nonce-fixture-1', $sent['requestNonce']);
+        $this->assertSame(['agentSignals' => ['schemaVersion' => 1]], $sent['telemetry']);
     }
 
     public function testRequestNonceIsChecked(): void

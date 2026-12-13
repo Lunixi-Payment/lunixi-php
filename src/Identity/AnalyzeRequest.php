@@ -92,6 +92,18 @@ final class AnalyzeRequest
         return $this;
     }
 
+    /**
+     * Interaction context, forwarded as given. `agentSignals` carries the trace the Web SDK returns from
+     * `Lunixi.identity.agentSignals.snapshot()` when your server requests the analysis.
+     *
+     * @param array<string,mixed> $telemetry
+     */
+    public function withTelemetry(array $telemetry): self
+    {
+        $this->body['telemetry'] = $telemetry;
+        return $this;
+    }
+
     public function withPaymentId(string $paymentId): self
     {
         $this->body['paymentId'] = $paymentId;
