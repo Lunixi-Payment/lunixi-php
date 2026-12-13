@@ -35,7 +35,7 @@ final class WalletWithdrawals
     }
 
     /**
-     * @param array<string,mixed> $request The quote fields plus optional scheduleVersionId,
+     * @param array<string,mixed> $request The quote fields plus optional feeQuoteToken, scheduleVersionId,
      *   otpDestination, otpChannel, locale.
      * @return array<string,mixed>
      * @throws ConfigurationException

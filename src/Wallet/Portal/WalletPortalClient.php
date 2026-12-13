@@ -236,7 +236,8 @@ final class WalletPortalClient
     }
 
     /**
-     * @param array<string,mixed> $request The quote fields plus description, scheduleVersionId, locale.
+     * @param array<string,mixed> $request The quote fields plus description, feeQuoteToken (from the quote:
+     *   holds the fee shown), scheduleVersionId, locale.
      * @return array<string,mixed> operationId, integrityHash, nonce, otpRequired, stepUpRequired …
      */
     public function initiateW2W(array $request, string $idempotencyKey): array
@@ -509,7 +510,10 @@ final class WalletPortalClient
 
     /**
      * @param array<string,mixed> $request operationType, currency, amount (minor units).
-     * @return array<string,mixed>
+     * @return array<string,mixed> feeAmount, taxTotal, totalCharge, appliedRuleName, feeReason
+     *   ({@see \Lunixi\Sdk\Wallet\WalletFeeReason}), feeQuoteToken, allowance {unit, period, limit, remaining},
+     *   amountTooLow (TOPUP_CARD only: fee + tax is not less than the amount, so starting that top-up is
+     *   refused with 422 WALLET_TOPUP_AMOUNT_TOO_LOW). expenseAmount is no longer returned.
      */
     public function quoteFees(array $request): array
     {

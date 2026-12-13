@@ -263,7 +263,14 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/fees/quote',
             'idempotencyKey' => false,
             'required' => ['programId', 'operationType', 'currency', 'amount'],
-            'optional' => ['at'],
+            // endUserId: fee rules for this customer + a signed `feeQuoteToken` in the
+            // answer. rail, recipientType, merchantEndUserId: context of the fee rules.
+            // merchantCode (4 digits), spendRegion, cardEntryMode: card spending
+            // (operationType CARD_AUTH) only; the gateway refuses them otherwise.
+            'optional' => [
+                'at', 'endUserId', 'rail', 'recipientType', 'merchantEndUserId',
+                'merchantCode', 'spendRegion', 'cardEntryMode',
+            ],
         ],
 
         // Wallet-to-wallet transfers
@@ -279,7 +286,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/transfers/w2w',
             'idempotencyKey' => true,
             'required' => ['endUserId', 'sourceWalletAccountId', 'amount', 'currency'],
-            'optional' => ['destinationWalletNo', 'destinationPhone', 'paymentPurpose', 'scheduleVersionId', 'otpDestination', 'otpChannel', 'locale'],
+            'optional' => ['destinationWalletNo', 'destinationPhone', 'paymentPurpose', 'scheduleVersionId', 'feeQuoteToken', 'otpDestination', 'otpChannel', 'locale'],
         ],
         'completeW2W' => [
             'method' => 'POST',
@@ -302,7 +309,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/transfers/w2iban',
             'idempotencyKey' => true,
             'required' => ['endUserId', 'sourceWalletAccountId', 'beneficiaryName', 'iban', 'amount', 'currency'],
-            'optional' => ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'otpDestination', 'otpChannel', 'locale'],
+            'optional' => ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'feeQuoteToken', 'otpDestination', 'otpChannel', 'locale'],
         ],
         'completeW2Iban' => [
             'method' => 'POST',
@@ -325,7 +332,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/withdrawals/bank',
             'idempotencyKey' => true,
             'required' => ['endUserId', 'sourceWalletAccountId', 'beneficiaryName', 'iban', 'amount', 'currency'],
-            'optional' => ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'otpDestination', 'otpChannel', 'locale'],
+            'optional' => ['bankCode', 'paymentPurpose', 'scheduleVersionId', 'feeQuoteToken', 'otpDestination', 'otpChannel', 'locale'],
         ],
         'completeBankWithdrawal' => [
             'method' => 'POST',

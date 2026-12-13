@@ -27,10 +27,25 @@ use Lunixi\Sdk\Wallet\WalletCustomerSessions;
 use Lunixi\Sdk\Wallet\WalletDeposits;
 use Lunixi\Sdk\Wallet\WalletEndUsers;
 use Lunixi\Sdk\Wallet\WalletEndUserStatus;
+use Lunixi\Sdk\Wallet\WalletCardFeeStatus;
+use Lunixi\Sdk\Wallet\WalletFeeAllowancePeriod;
+use Lunixi\Sdk\Wallet\WalletFeeAllowanceUnit;
+use Lunixi\Sdk\Wallet\WalletFeeCardEntryMode;
+use Lunixi\Sdk\Wallet\WalletFeeClamp;
+use Lunixi\Sdk\Wallet\WalletFeeErrorCode;
+use Lunixi\Sdk\Wallet\WalletFeeOperationType;
+use Lunixi\Sdk\Wallet\WalletFeeRail;
+use Lunixi\Sdk\Wallet\WalletFeeReason;
+use Lunixi\Sdk\Wallet\WalletFeeRecipientType;
+use Lunixi\Sdk\Wallet\WalletFeeRefund;
+use Lunixi\Sdk\Wallet\WalletFeeResultKind;
+use Lunixi\Sdk\Wallet\WalletFeeSpendRegion;
 use Lunixi\Sdk\Wallet\WalletFees;
+use Lunixi\Sdk\Wallet\WalletInitiationChannel;
 use Lunixi\Sdk\Wallet\WalletInvoker;
 use Lunixi\Sdk\Wallet\WalletKycLevel;
 use Lunixi\Sdk\Wallet\WalletOperations;
+use Lunixi\Sdk\Wallet\WalletOperationType;
 use Lunixi\Sdk\Wallet\WalletOtpChannel;
 use Lunixi\Sdk\Wallet\WalletPayments;
 use Lunixi\Sdk\Wallet\WalletPrograms;
@@ -734,6 +749,11 @@ final class WalletClientTest extends TestCase
             WalletAccountType::class, WalletKycLevel::class, WalletOtpChannel::class, WalletQrType::class,
             WalletQrImageFormat::class, WalletBulkTargetType::class,
             WalletEndUserStatus::class, WalletCorporateAccountStatus::class,
+            WalletFeeOperationType::class, WalletOperationType::class, WalletFeeResultKind::class,
+            WalletFeeReason::class, WalletFeeRail::class, WalletFeeRecipientType::class, WalletFeeClamp::class,
+            WalletFeeSpendRegion::class, WalletFeeCardEntryMode::class,
+            WalletFeeAllowanceUnit::class, WalletFeeAllowancePeriod::class, WalletInitiationChannel::class,
+            WalletCardFeeStatus::class,
         ];
         foreach ($classes as $class) {
             $reflection = new ReflectionClass($class);
@@ -742,6 +762,135 @@ final class WalletClientTest extends TestCase
             unset($constants['ALL']);
             $this->assertSame(array_values($constants), $all, "{$class}::ALL");
             $this->assertTrue($reflection->getConstructor() !== null && $reflection->getConstructor()->isPrivate(), "{$class} is not instantiable");
+        }
+    }
+
+    // --- Fee rules -----------------------------------------------------------------------
+
+    public function testTheFeeQuoteTakesTheCustomerAndInitiateTakesTheSignedQuoteBack(): void
+    {
+        [$wallet, $http] = $this->make();
+        $quote = [
+            'feeAmount' => '250', 'taxTotal' => '0', 'totalCharge' => '250', 'clamp' => null,
+            'appliedRuleKey' => 'r-1', 'appliedRuleName' => 'First 3 transfers free', 'resultKind' => 'ALLOWANCE',
+            'tariffFee' => '250', 'feeQuoteToken' => 'signed.quote',
+            'allowance' => ['unit' => 'COUNT', 'period' => 'MONTH', 'limit' => '3', 'remaining' => '2', 'partial' => false],
+        ];
+        $http->pushJson(200, self::envelope($quote));
+        $http->pushJson(200, self::envelope(['operationId' => self::OPERATION]));
+        $http->pushJson(200, self::envelope(['operationId' => self::OPERATION]));
+        $http->pushJson(200, self::envelope(['operationId' => self::OPERATION]));
+
+        $answer = $wallet->fees->quote([
+            'programId' => self::PROGRAM, 'operationType' => WalletFeeOperationType::W2IBAN_WITHDRAW, 'currency' => 'TRY',
+            'amount' => '50000', 'endUserId' => self::END_USER, 'rail' => WalletFeeRail::FAST,
+            'recipientType' => WalletFeeRecipientType::PERSONAL, 'merchantEndUserId' => self::BUSINESS,
+        ]);
+        $this->assertSame($quote, $answer);
+        $this->assertSame(self::END_USER, self::bodyOf($http->lastCall())['endUserId']);
+
+        $wallet->transfers->initiateW2Iban(self::ibanQuote(['feeQuoteToken' => $answer['feeQuoteToken']]), 'w2iban-fee-1');
+        $this->assertSame('signed.quote', self::bodyOf($http->lastCall())['feeQuoteToken']);
+        $wallet->transfers->initiateW2W(self::w2wQuote(['feeQuoteToken' => 'signed.quote']), 'w2w-fee-1');
+        $this->assertSame('signed.quote', self::bodyOf($http->lastCall())['feeQuoteToken']);
+        $wallet->withdrawals->initiate(self::ibanQuote(['feeQuoteToken' => 'signed.quote']), 'wd-fee-1');
+        $this->assertSame('signed.quote', self::bodyOf($http->lastCall())['feeQuoteToken']);
+    }
+
+    public function testACardSpendingQuoteCarriesTheMerchantCodeSpendRegionAndCardEntryMode(): void
+    {
+        [$wallet, $http] = $this->make();
+        $http->pushJson(200, self::envelope(['feeAmount' => '150', 'taxTotal' => '0', 'totalCharge' => '150']));
+
+        $wallet->fees->quote([
+            'programId' => self::PROGRAM, 'operationType' => WalletFeeOperationType::CARD_AUTH, 'currency' => 'TRY',
+            'amount' => '50000', 'merchantCode' => '5411', 'spendRegion' => WalletFeeSpendRegion::INTERNATIONAL,
+            'cardEntryMode' => WalletFeeCardEntryMode::CONTACTLESS,
+        ]);
+
+        $body = self::bodyOf($http->lastCall());
+        $this->assertSame('CARD_AUTH', $body['operationType']);
+        $this->assertSame('5411', $body['merchantCode']);
+        $this->assertSame('INTERNATIONAL', $body['spendRegion']);
+        $this->assertSame('CONTACTLESS', $body['cardEntryMode']);
+        $this->assertSame(['DOMESTIC', 'INTERNATIONAL'], WalletFeeSpendRegion::ALL);
+        $this->assertSame(['CONTACTLESS', 'CHIP', 'ECOMMERCE', 'OTHER'], WalletFeeCardEntryMode::ALL);
+    }
+
+    public function testACardTopUpQuoteFlagsAnAmountTheFeeWouldConsume(): void
+    {
+        [$wallet, $http] = $this->make();
+        $http->pushJson(200, self::envelope([
+            'feeAmount' => '500', 'taxTotal' => '0', 'totalCharge' => '500', 'amountTooLow' => true,
+        ]));
+
+        $answer = $wallet->fees->quote([
+            'programId' => self::PROGRAM, 'operationType' => WalletFeeOperationType::TOPUP_CARD, 'currency' => 'TRY',
+            'amount' => '300',
+        ]);
+
+        $this->assertTrue($answer['amountTooLow']);
+        $this->assertSame('WALLET_TOPUP_AMOUNT_TOO_LOW', WalletFeeErrorCode::TOPUP_AMOUNT_TOO_LOW);
+    }
+
+    public function testFeeValuesFollowTheGateway(): void
+    {
+        $this->assertCount(15, WalletFeeOperationType::ALL);
+        $this->assertContains('CARD_AUTH', WalletFeeOperationType::ALL);
+        $this->assertContains('CASHOUT_ATM', WalletFeeOperationType::ALL);
+        $this->assertContains('BULK_PAYOUT_IBAN', WalletFeeOperationType::ALL);
+        $this->assertContains('CRYPTO_TRANSFER', WalletFeeOperationType::ALL);
+        $this->assertContains('FEE_GOODWILL_CREDIT', WalletOperationType::ALL);
+        $this->assertSame(['NO_TARIFF', 'TARIFF', 'OWN_FEE', 'DISCOUNT', 'FREE', 'ALLOWANCE'], WalletFeeResultKind::ALL);
+        $this->assertSame(['NO_FEE', 'TARIFF', 'OWN_FEE', 'DISCOUNT', 'FREE', 'ALLOWANCE'], WalletFeeReason::ALL);
+        $this->assertCount(14, WalletInitiationChannel::ALL);
+        $this->assertSame('WALLET_BULK_INSUFFICIENT_FUNDS', WalletFeeErrorCode::BULK_INSUFFICIENT_FUNDS);
+    }
+
+    public function testAChangedFeeAsksForANewQuoteAndOtherRefusalsDoNot(): void
+    {
+        foreach ([
+            'quote expired: fee changed since quote — re-quote required',
+            'quote expired: fee quote is no longer valid — re-quote required',
+            'quote expired: fee schedule version changed since quote — re-quote required',
+        ] as $message) {
+            $this->assertTrue(WalletFeeErrorCode::isRequoteRequired('WALLET_VALIDATION', $message), $message);
+        }
+        $this->assertTrue(WalletFeeErrorCode::isRequoteRequired('WALLET_INTEGRITY_INVALID', 'fee quote token invalid'));
+        $this->assertFalse(WalletFeeErrorCode::isRequoteRequired('WALLET_VALIDATION', 'amount must be positive'));
+        $this->assertFalse(WalletFeeErrorCode::isRequoteRequired('WALLET_LIMIT_EXCEEDED', 'quote expired: re-quote required'));
+        $this->assertFalse(WalletFeeErrorCode::isRequoteRequired(null, null));
+
+        [$wallet, $http] = $this->make();
+        $http->pushJson(400, ['status' => 'error', 'code' => 'WALLET_VALIDATION', 'message' => 'quote expired: fee changed since quote — re-quote required']);
+        try {
+            $wallet->transfers->initiateW2Iban(self::ibanQuote(['feeQuoteToken' => 'signed.quote']), 'w2iban-requote');
+            $this->fail('expected an ApiException');
+        } catch (ApiException $e) {
+            $this->assertTrue(WalletFeeErrorCode::isRequoteRequired($e->getErrorCode(), $e->getMessage()));
+        }
+    }
+
+    public function testCardFeeStatusBulkShortfallAndFeeRefundPurpose(): void
+    {
+        $this->assertSame(['NONE', 'RESERVED', 'CHARGED', 'RETURNED'], WalletCardFeeStatus::ALL);
+        $this->assertSame('CASHOUT_ATM', WalletFeeRefund::movementOf('FEE_REFUND:CASHOUT_ATM'));
+        $this->assertSame('CARD_AUTH', WalletFeeRefund::movementOf('FEE_REFUND:CARD_AUTH'));
+        foreach ([null, '', 'ORDER', 'FEE_REFUND:', 'FEE_REFUND:x y'] as $purpose) {
+            $this->assertNull(WalletFeeRefund::movementOf($purpose));
+        }
+
+        [$wallet, $http] = $this->make();
+        $details = ['requiredMinor' => '150310', 'availableMinor' => '150000', 'shortfallMinor' => '310',
+            'amountMinor' => '150000', 'feeTotalMinor' => '300', 'taxTotalMinor' => '10', 'currency' => 'TRY'];
+        $this->assertSame(WalletFeeErrorCode::BULK_INSUFFICIENT_FUNDS_DETAIL_FIELDS, array_keys($details));
+        $http->pushJson(422, ['status' => 'error', 'code' => 'WALLET_BULK_INSUFFICIENT_FUNDS', 'message' => 'source balance does not cover', 'details' => $details]);
+        try {
+            $wallet->bulkPayouts->approve(self::BATCH);
+            $this->fail('expected an ApiException');
+        } catch (ApiException $e) {
+            $this->assertSame('WALLET_BULK_INSUFFICIENT_FUNDS', $e->getErrorCode());
+            $this->assertSame(422, $e->getStatusCode());
         }
     }
 }

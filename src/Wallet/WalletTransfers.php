@@ -16,8 +16,11 @@ use Lunixi\Sdk\Http\Envelope;
  * Money moves in two steps: `initiate*` reserves the limit and returns
  * `{operationId, integrityHash, nonce, otpRequired, …}`; `complete*` with the
  * same `integrityHash` and `nonce` (and `otpCode` when `otpRequired`) commits
- * it. Quote first to show the fee; pass its `scheduleVersionId` to
- * `initiate*` to hold that fee. Every request names the end user
+ * it. Quote first to show the fee; send its `feeQuoteToken` back to
+ * `initiate*` to hold that fee (`scheduleVersionId` keeps working). If the fee
+ * changed before the customer confirmed, `initiate*` is refused
+ * ({@see WalletFeeErrorCode::isRequoteRequired()}): quote again, show the new
+ * fee and ask again. Every request names the end user
  * (`endUserId`) and the source account must be theirs, otherwise the answer
  * is 404 `WALLET_NOT_FOUND`. Amounts are minor-unit digit strings.
  */
@@ -43,7 +46,7 @@ final class WalletTransfers
     }
 
     /**
-     * @param array<string,mixed> $request The quote fields plus optional scheduleVersionId,
+     * @param array<string,mixed> $request The quote fields plus optional feeQuoteToken, scheduleVersionId,
      *   otpDestination, otpChannel (WalletOtpChannel), locale.
      * @return array<string,mixed>
      * @throws ConfigurationException
@@ -86,7 +89,7 @@ final class WalletTransfers
     }
 
     /**
-     * @param array<string,mixed> $request The quote fields plus optional scheduleVersionId,
+     * @param array<string,mixed> $request The quote fields plus optional feeQuoteToken, scheduleVersionId,
      *   otpDestination, otpChannel, locale.
      * @return array<string,mixed>
      * @throws ConfigurationException

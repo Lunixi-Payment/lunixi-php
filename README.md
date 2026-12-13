@@ -939,7 +939,7 @@ $quote = $transfers->quoteW2W($transfer);      // fee preview, no Idempotency-Ke
 // Step 1 reserves the limit (and may send an OTP). Step 2 commits it. Each step
 // has its own stable Idempotency-Key: a retry repeats the step, never the money.
 $started = $transfers->initiateW2W(
-    $transfer + ['scheduleVersionId' => $quote['scheduleVersionId'] ?? null],
+    $transfer + ['feeQuoteToken' => $quote['feeQuoteToken'] ?? null],
     'w2w-' . $transferRef
 );
 $done = $transfers->completeW2W($started['operationId'], [
@@ -963,6 +963,42 @@ submitted the batch); `wallet:enduser:kyc-override` for the
 KYC level. Payment requests and collections credit the wallet terminal bound to
 the signing key; `businessAccountId` is refused. See
 [`samples/08-wallet/`](samples/08-wallet/).
+
+#### Fee rules
+
+Fee rules: quote with the customer (`endUserId`, and `rail` / `recipientType` / `merchantEndUserId` when the rule depends on them) and show the fee with its reason: `appliedRuleName` (the name you gave the rule in the panel, customer-facing), `resultKind` and the remaining free allowance (`allowance`: `unit`, `period`, `limit`, `remaining`). Send the quote's `feeQuoteToken` back when starting the operation: if the fee changed before the customer confirmed (a rule or schedule changed, the allowance was used, or the token is older than 10 minutes), the gateway refuses the start (400 `WALLET_VALIDATION` "… re-quote required", or `WALLET_INTEGRITY_INVALID` for an altered token) and no money moves. Quote again, show the new fee and ask the customer to confirm again with a new key; never retry silently. Operations carry `initiationChannel`, `feeRuleName` and `feeResultKind`.
+
+Card spending quote (`operationType` `CARD_AUTH`): send the optional `merchantCode` (the merchant's 4-digit category code), `spendRegion` (`DOMESTIC`, `INTERNATIONAL`) and `cardEntryMode` (`CONTACTLESS`, `CHIP`, `ECOMMERCE`, `OTHER`) to get the fee a real card spend would be charged. A field you leave out counts as not provided with the spend: a fee rule that looks at it does not apply. With any other `operationType` the gateway refuses these fields (400 `WALLET_VALIDATION`). Values: `WalletFeeSpendRegion`, `WalletFeeCardEntryMode`.
+
+Card top-up quote (`operationType` `TOPUP_CARD`): the card is charged the amount, and the fee and its tax come out of the money added to the wallet. When fee + tax is not less than the amount the quote carries `amountTooLow: true`, and starting that top-up is refused before the card is charged (422 `WALLET_TOPUP_AMOUNT_TOO_LOW`, `WalletFeeErrorCode::TOPUP_AMOUNT_TOO_LOW`): ask the customer for a higher amount. `amountTooLow` is `false` for every other movement; a gateway that does not send it yet means `false`.
+
+```php
+use Lunixi\Sdk\Wallet\WalletFeeErrorCode;
+use Lunixi\Sdk\Wallet\WalletFeeOperationType;
+use Lunixi\Sdk\Wallet\WalletFeeRail;
+
+$quote = $lunixi->wallet()->fees->quote([
+    'programId' => $programId, 'operationType' => WalletFeeOperationType::W2IBAN_WITHDRAW,
+    'currency' => 'TRY', 'amount' => '50000', 'endUserId' => $endUserId, 'rail' => WalletFeeRail::FAST,
+]);
+// show feeAmount + taxTotal, appliedRuleName, allowance
+try {
+    $transfers->initiateW2Iban($ibanTransfer + ['feeQuoteToken' => $quote['feeQuoteToken']], $initKey);
+} catch (\Lunixi\Sdk\Exception\ApiException $e) {
+    if (!WalletFeeErrorCode::isRequoteRequired($e->getErrorCode(), $e->getMessage())) {
+        throw $e;
+    }
+    // the fee changed: quote again, show the new fee, ask again (new key)
+}
+
+// what a card spend would cost (card spending only)
+$cardQuote = $lunixi->wallet()->fees->quote([
+    'programId' => $programId, 'operationType' => WalletFeeOperationType::CARD_AUTH,
+    'currency' => 'TRY', 'amount' => '50000', 'endUserId' => $endUserId,
+    'merchantCode' => '5411', 'spendRegion' => 'INTERNATIONAL', 'cardEntryMode' => 'CONTACTLESS',
+]);
+```
+
 
 ### Bank accounts
 
