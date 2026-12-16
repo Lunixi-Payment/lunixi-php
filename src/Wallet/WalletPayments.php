@@ -87,10 +87,13 @@ final class WalletPayments
     }
 
     /**
-     * Refunds a completed payment in full; it becomes REVERSED. The key is the
-     * refund's identity: retry a timeout or 5xx with the same key.
+     * Refunds a completed payment in full or in part. Without amount and items
+     * the remaining amount is refunded; items ([lineNo, amount?, quantity?])
+     * names the returned basket lines. The payment becomes REVERSED with the
+     * last refund. The key is the refund's identity: retry a timeout or 5xx
+     * with the same key; a new key is a new refund.
      *
-     * @param array<string,mixed> $request optional checks amount (must equal the paid amount), currency, orderRef; reason.
+     * @param array<string,mixed> $request optional amount, items, reason; checks currency, orderRef.
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException

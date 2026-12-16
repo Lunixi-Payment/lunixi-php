@@ -426,7 +426,7 @@ final class WalletRoutes
             'method' => 'POST',
             'path' => '/api/v1/wallet/payments/:operationId/refund',
             'idempotencyKey' => true,
-            'optional' => ['amount', 'currency', 'orderRef', 'reason'],
+            'optional' => ['amount', 'currency', 'orderRef', 'reason', 'items'],
         ],
         'getBusinessCommission' => [
             'method' => 'GET',
