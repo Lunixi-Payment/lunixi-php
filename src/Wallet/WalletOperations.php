@@ -27,7 +27,8 @@ final class WalletOperations
      * summary only: `orderDescription`, `basketItemCount`.
      *
      * @param array<string,mixed> $filters endUserId, walletAccountId, status, operationType,
-     *   destinationWalletAccountId, limit, cursor.
+     *   destinationWalletAccountId, participantWalletAccountId (source OR destination
+     *   account, one cursor), limit, cursor.
      * @throws ConfigurationException
      * @throws ApiException
      */

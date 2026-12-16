@@ -352,7 +352,7 @@ final class WalletRoutes
             'method' => 'GET',
             'path' => '/api/v1/wallet/operations',
             'idempotencyKey' => false,
-            'query' => ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', 'limit', 'cursor'],
+            'query' => ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', 'participantWalletAccountId', 'limit', 'cursor'],
         ],
         'getOperation' => [
             'method' => 'GET',
