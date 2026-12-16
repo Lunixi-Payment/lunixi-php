@@ -257,6 +257,7 @@ final class WalletClientTest extends TestCase
             'WalletPayments::collect' => static fn () => $w->payments->collect(['code' => '123456789012', 'amount' => '4500', 'currency' => 'TRY', 'basketItems' => self::basket('4500')], 'collect-1'),
             'WalletPayments::get' => static fn () => $w->payments->get(self::OPERATION),
             'WalletPayments::getCommission' => static fn () => $w->payments->getCommission(self::BUSINESS),
+            'WalletPayments::refund' => static fn () => $w->payments->refund(self::OPERATION, ['amount' => '4990', 'currency' => 'TRY', 'orderRef' => 'ord-1', 'reason' => 'customer request'], 'pay-refund-1'),
 
             'WalletQr::create' => static fn () => $w->qr->create(['qrType' => WalletQrType::MERCHANT_DYNAMIC, 'currency' => 'TRY', 'amount' => '15000', 'metadata' => ['orderRef' => 'ORD-2'], 'basketItems' => self::basket('15000')], 'qr-ORD-2'),
             'WalletQr::list' => static fn () => $w->qr->list(['qrType' => WalletQrType::P2P_STATIC]),
@@ -382,7 +383,7 @@ final class WalletClientTest extends TestCase
         }
     }
 
-    /** Lock: the routes the methods actually hit are exactly the route table — all 65 of them. */
+    /** Lock: the routes the methods actually hit are exactly the route table — all 66 of them. */
     public function testTheMethodsHitEveryRouteOfTheTable(): void
     {
         $hit = array_values(array_unique(array_column($this->runAll(), 'route')));
@@ -390,7 +391,7 @@ final class WalletClientTest extends TestCase
         sort($hit);
         sort($table);
 
-        $this->assertCount(65, $table);
+        $this->assertCount(66, $table);
         $this->assertSame($table, $hit);
     }
 

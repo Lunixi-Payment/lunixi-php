@@ -422,6 +422,12 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/payments/:operationId',
             'idempotencyKey' => false,
         ],
+        'refundPayment' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/payments/:operationId/refund',
+            'idempotencyKey' => true,
+            'optional' => ['amount', 'currency', 'orderRef', 'reason'],
+        ],
         'getBusinessCommission' => [
             'method' => 'GET',
             'path' => '/api/v1/wallet/business-accounts/:businessAccountId/commission',

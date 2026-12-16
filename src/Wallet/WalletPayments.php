@@ -87,6 +87,20 @@ final class WalletPayments
     }
 
     /**
+     * Refunds a completed payment in full; it becomes REVERSED. The key is the
+     * refund's identity: retry a timeout or 5xx with the same key.
+     *
+     * @param array<string,mixed> $request optional checks amount (must equal the paid amount), currency, orderRef; reason.
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function refund(string $operationId, array $request, string $idempotencyKey): array
+    {
+        return Envelope::data($this->invoker->call('refundPayment', ['operationId' => $operationId], $request, $idempotencyKey));
+    }
+
+    /**
      * The commission terms of a business account.
      *
      * @return array<string,mixed>
