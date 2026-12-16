@@ -25,10 +25,13 @@ final class WalletQr
     }
 
     /**
-     * Creates a QR code. Static codes carry no amount; dynamic ones require it.
+     * Creates a QR code. Static codes carry no amount; dynamic ones require it. A
+     * `MERCHANT_DYNAMIC` QR requires `basketItems` (prices adding up to `amount`; kept with the
+     * QR and copied to the payment); the other types refuse a basket.
      *
      * @param array<string,mixed> $request qrType (WalletQrType), currency; optional targetEndUserId,
-     *   targetExternalCustomerId, programId, amount (minor units), expiresInSeconds, metadata.
+     *   targetExternalCustomerId, programId, amount (minor units), expiresInSeconds, metadata,
+     *   basketItems and orderDescription (MERCHANT_DYNAMIC only).
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException

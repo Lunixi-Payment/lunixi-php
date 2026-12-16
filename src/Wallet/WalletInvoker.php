@@ -17,8 +17,9 @@ use Lunixi\Sdk\Http\HttpResponse;
  * before anything leaves the process. Each of these is a
  * ConfigurationException, not a 400 from the gateway: a blank path id, an
  * unknown body field, a missing required field, an amount that is not a
- * minor-unit digit string, a missing or malformed Idempotency-Key, an
- * Idempotency-Key on a route that does not take one, an unknown query filter.
+ * minor-unit digit string, a malformed basket ({@see WalletBasket}), a missing
+ * or malformed Idempotency-Key, an Idempotency-Key on a route that does not
+ * take one, an unknown query filter.
  *
  * Every wallet route sits behind SignatureGuard, so every call — reads
  * included — carries the API key's per-request Ed25519 signature.
@@ -199,6 +200,9 @@ final class WalletInvoker
             if (array_key_exists($field, $plain)) {
                 $plain[$field] = self::requireAmount("{$routeName}.{$field}", $plain[$field]);
             }
+        }
+        if (in_array('basketItems', array_merge($required, $route['optional'] ?? []), true)) {
+            $plain = WalletBasket::check($routeName, $plain);
         }
         if (isset(WalletRoutes::NESTED_FIELDS[$routeName])) {
             $listField = WalletRoutes::NESTED_LIST_FIELDS[$routeName];

@@ -23,7 +23,8 @@ final class WalletOperations
     }
 
     /**
-     * One page of operations (the answer is `{operations, nextCursor}`).
+     * One page of operations (the answer is `{operations, nextCursor}`). Rows carry the basket
+     * summary only: `orderDescription`, `basketItemCount`.
      *
      * @param array<string,mixed> $filters endUserId, walletAccountId, status, operationType,
      *   destinationWalletAccountId, limit, cursor.
@@ -45,6 +46,8 @@ final class WalletOperations
     }
 
     /**
+     * `operation` carries the basket as {@see WalletPayments::get()} does.
+     *
      * @return array<string,mixed> `{operation, history}`
      * @throws ConfigurationException
      * @throws ApiException

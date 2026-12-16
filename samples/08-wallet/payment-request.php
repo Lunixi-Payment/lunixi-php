@@ -10,7 +10,14 @@ declare(strict_types=1);
  * The creditor is the wallet terminal bound to your signing key; do not send a
  * businessAccountId. `buyerEndUserId` must own the operation, otherwise the
  * answer is 404 WALLET_NOT_FOUND. Needs `wallet:operation:intervene`.
+ *
+ * `basketItems` is required: what the buyer pays for, line by line. `price` is
+ * the line total in minor units and the prices add up to `amount`; shipping is
+ * an item too.
  */
+
+use Lunixi\Sdk\Wallet\WalletBasketItem;
+use Lunixi\Sdk\Wallet\WalletBasketUnit;
 
 require_once __DIR__ . '/../_common/bootstrap.php';
 
@@ -23,6 +30,27 @@ $requested = $payments->request([
     'paymentPurpose' => 'ORDER',
     'buyerWalletNo' => sample_required_env('LUNIXI_WALLET_BUYER_WALLET_NO'),
     'orderRef' => $orderRef,
+    'orderDescription' => '2 items — Coffee, Shipping',
+    'basketItems' => [
+        new WalletBasketItem([
+            'id' => 'COFFEE-250',
+            'name' => 'Filter Coffee 250 g',
+            'price' => '8900',
+            'category1' => 'Food',
+            'itemType' => 'PHYSICAL',
+            'quantity' => '2',
+            'unitPrice' => '4450',
+            'vatRate' => '1',
+        ]),
+        new WalletBasketItem([
+            'id' => 'SHIPPING',
+            'name' => 'Shipping',
+            'price' => '1000',
+            'category1' => 'Shipping',
+            'itemType' => 'VIRTUAL',
+            'unit' => WalletBasketUnit::SERVICE,
+        ]),
+    ],
 ], 'wallet-pay-' . $orderRef);
 sample_print(['requested' => $requested]);
 

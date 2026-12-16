@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 /*
  * Creates a dynamic merchant QR code for one order and saves it as a PNG.
- * Dynamic codes carry the amount; static ones carry none. Needs
- * `wallet:qr:manage`.
+ * Dynamic codes carry the amount; static ones carry none. A merchant dynamic
+ * code also requires the basket (prices adding up to the amount): it is kept
+ * with the QR and shown to the buyer before paying. Needs `wallet:qr:manage`.
  */
 
 use Lunixi\Sdk\Wallet\WalletQrImageFormat;
@@ -23,6 +24,10 @@ $code = $qr->create([
     'programId' => sample_required_env('LUNIXI_WALLET_PROGRAM_ID'),
     'expiresInSeconds' => 900,
     'metadata' => ['orderRef' => $orderRef],
+    'basketItems' => [
+        ['id' => 'WATER-05', 'name' => 'Spring Water 0.5 L', 'price' => '1500', 'category1' => 'Food', 'itemType' => 'PHYSICAL', 'quantity' => '2', 'unitPrice' => '750'],
+        ['id' => 'TOAST-01', 'name' => 'Cheese Toast', 'price' => '13500', 'category1' => 'Food', 'itemType' => 'PHYSICAL', 'vatRate' => '10'],
+    ],
 ], 'wallet-qr-' . $orderRef);
 sample_print($code);
 

@@ -29,8 +29,12 @@ final class WalletPayments
     /**
      * Asks the buyer (by wallet number or phone) to pay; approve with approve().
      *
-     * @param array<string,mixed> $request amount, currency, paymentPurpose; optional buyerWalletNo,
-     *   buyerPhone, orderRef, cashierRef, otpDestination, otpChannel, locale.
+     * `basketItems` is required: at least one item ({@see WalletBasketItem}, an array or a card
+     * BasketItem), at most 200, prices adding up to `amount`. `orderDescription` (at most 140
+     * characters) is the order title the buyer sees.
+     *
+     * @param array<string,mixed> $request amount, currency, paymentPurpose, basketItems; optional
+     *   buyerWalletNo, buyerPhone, orderRef, cashierRef, otpDestination, otpChannel, locale, orderDescription.
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
@@ -54,7 +58,11 @@ final class WalletPayments
     /**
      * Collects with the payment code the buyer shows (customer-presented).
      *
-     * @param array<string,mixed> $request code, amount, currency; optional orderRef, paymentPurpose, locale.
+     * `basketItems` is required: the lines of the till receipt, prices adding up to `amount`. A
+     * basket error is answered before the code is used up.
+     *
+     * @param array<string,mixed> $request code, amount, currency, basketItems; optional orderRef,
+     *   paymentPurpose, locale, orderDescription.
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
@@ -65,6 +73,10 @@ final class WalletPayments
     }
 
     /**
+     * `operation` carries `basketItems` (each with `lineNo`), `orderDescription`,
+     * `basketItemCount` and `basketDigest` ({@see WalletBasketItem::DETAIL_FIELDS}); all four are
+     * null without a basket.
+     *
      * @return array<string,mixed> `{operation, history}`
      * @throws ConfigurationException
      * @throws ApiException

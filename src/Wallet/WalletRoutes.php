@@ -400,8 +400,8 @@ final class WalletRoutes
             'method' => 'POST',
             'path' => '/api/v1/wallet/payments/buy',
             'idempotencyKey' => true,
-            'required' => ['amount', 'currency', 'paymentPurpose'],
-            'optional' => ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale'],
+            'required' => ['amount', 'currency', 'paymentPurpose', 'basketItems'],
+            'optional' => ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription'],
         ],
         'approvePayment' => [
             'method' => 'POST',
@@ -414,8 +414,8 @@ final class WalletRoutes
             'method' => 'POST',
             'path' => '/api/v1/wallet/collect',
             'idempotencyKey' => true,
-            'required' => ['code', 'amount', 'currency'],
-            'optional' => ['orderRef', 'paymentPurpose', 'locale'],
+            'required' => ['code', 'amount', 'currency', 'basketItems'],
+            'optional' => ['orderRef', 'paymentPurpose', 'locale', 'orderDescription'],
         ],
         'getPayment' => [
             'method' => 'GET',
@@ -434,7 +434,8 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/qr',
             'idempotencyKey' => true,
             'required' => ['qrType', 'currency'],
-            'optional' => ['targetEndUserId', 'targetExternalCustomerId', 'programId', 'amount', 'expiresInSeconds', 'metadata'],
+            // basketItems (with orderDescription): required on a MERCHANT_DYNAMIC QR, refused on the others.
+            'optional' => ['targetEndUserId', 'targetExternalCustomerId', 'programId', 'amount', 'expiresInSeconds', 'metadata', 'basketItems', 'orderDescription'],
         ],
         'listQr' => [
             'method' => 'GET',

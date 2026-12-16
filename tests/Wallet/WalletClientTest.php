@@ -17,7 +17,11 @@ use Lunixi\Sdk\Tests\Support\FakeHttpClient;
 use Lunixi\Sdk\Tests\Support\OrderDetailsFixture;
 use Lunixi\Sdk\Tests\Support\SignatureGuardStandIn;
 use Lunixi\Sdk\Wallet\WalletAccounts;
+use Lunixi\Sdk\Payment\BasketItem;
 use Lunixi\Sdk\Wallet\WalletAccountType;
+use Lunixi\Sdk\Wallet\WalletBasketErrorCode;
+use Lunixi\Sdk\Wallet\WalletBasketItem;
+use Lunixi\Sdk\Wallet\WalletBasketUnit;
 use Lunixi\Sdk\Wallet\WalletBulkPayouts;
 use Lunixi\Sdk\Wallet\WalletBulkTargetType;
 use Lunixi\Sdk\Wallet\WalletClient;
@@ -131,6 +135,21 @@ final class WalletClientTest extends TestCase
         return array_merge(['status' => 'success', 'code' => 'SUCCESS', 'data' => $data, 'requestId' => 'req_1'], $extra);
     }
 
+    /**
+     * A basket of `$total` minor units: one line by unit price and a shipping line of 1000.
+     *
+     * @return array<int,array<string,string>>
+     */
+    private static function basket(string $total = '9900'): array
+    {
+        $goods = (string) ((int) $total - 1000);
+
+        return [
+            ['id' => 'KHV-250', 'name' => 'Filtre Kahve 250 g', 'price' => $goods, 'category1' => 'Gida', 'itemType' => 'PHYSICAL', 'unitPrice' => $goods, 'vatRate' => '1'],
+            ['id' => 'KARGO', 'name' => 'Kargo', 'price' => '1000', 'category1' => 'Kargo', 'itemType' => 'VIRTUAL', 'unit' => 'SERVICE'],
+        ];
+    }
+
     /** @return array<string,mixed> */
     private static function w2wQuote(array $overrides = []): array
     {
@@ -233,13 +252,13 @@ final class WalletClientTest extends TestCase
             'WalletTopups::refund' => static fn () => $w->topups->refund(self::OPERATION, ['reason' => 'customer request', 'requesterPrincipal' => 'ops-1', 'approverPrincipal' => 'ops-2']),
             'WalletTopups::agent' => static fn () => $w->topups->agent(['agentId' => 'agent-1', 'creditWalletAccountId' => self::ACCOUNT, 'amount' => '10000', 'currency' => 'TRY'], 'agent-topup-1'),
 
-            'WalletPayments::request' => static fn () => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567', 'orderRef' => 'ORD-1'], 'pay-ORD-1'),
+            'WalletPayments::request' => static fn () => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567', 'orderRef' => 'ORD-1', 'basketItems' => self::basket('9900'), 'orderDescription' => '2 items'], 'pay-ORD-1'),
             'WalletPayments::approve' => static fn () => $w->payments->approve(self::OPERATION, ['buyerEndUserId' => self::END_USER, 'integrityHash' => 'ih_1', 'nonce' => 'n_1'], 'pay-ORD-1-approve'),
-            'WalletPayments::collect' => static fn () => $w->payments->collect(['code' => '123456789012', 'amount' => '4500', 'currency' => 'TRY'], 'collect-1'),
+            'WalletPayments::collect' => static fn () => $w->payments->collect(['code' => '123456789012', 'amount' => '4500', 'currency' => 'TRY', 'basketItems' => self::basket('4500')], 'collect-1'),
             'WalletPayments::get' => static fn () => $w->payments->get(self::OPERATION),
             'WalletPayments::getCommission' => static fn () => $w->payments->getCommission(self::BUSINESS),
 
-            'WalletQr::create' => static fn () => $w->qr->create(['qrType' => WalletQrType::MERCHANT_DYNAMIC, 'currency' => 'TRY', 'amount' => '15000', 'metadata' => ['orderRef' => 'ORD-2']], 'qr-ORD-2'),
+            'WalletQr::create' => static fn () => $w->qr->create(['qrType' => WalletQrType::MERCHANT_DYNAMIC, 'currency' => 'TRY', 'amount' => '15000', 'metadata' => ['orderRef' => 'ORD-2'], 'basketItems' => self::basket('15000')], 'qr-ORD-2'),
             'WalletQr::list' => static fn () => $w->qr->list(['qrType' => WalletQrType::P2P_STATIC]),
             'WalletQr::iterate' => static fn () => iterator_to_array($w->qr->iterate()),
             'WalletQr::get' => static fn () => $w->qr->get(self::QR),
@@ -469,6 +488,25 @@ final class WalletClientTest extends TestCase
             'refresh with an access token' => [static fn (WalletClient $w) => $w->customerSessions->refresh('at_cust_access')],
             'revoke with an unknown reason' => [static fn (WalletClient $w) => $w->customerSessions->revoke(self::customerTarget(), 'LOGOUT')],
             'revoke without the installation' => [static fn (WalletClient $w) => $w->customerSessions->revoke(['programId' => self::PROGRAM, 'externalCustomerId' => 'wp:site:42'])],
+            'payment request without a basket' => [static fn (WalletClient $w) => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567'], 'pay-1')],
+            'collect without a basket' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '4500', 'currency' => 'TRY'], 'collect-1')],
+            'empty basket' => [static fn (WalletClient $w) => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'basketItems' => []], 'pay-1')],
+            'basket as a map' => [static fn (WalletClient $w) => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'basketItems' => ['a' => self::basket()[0]]], 'pay-1')],
+            'basket of 201 items' => [static fn (WalletClient $w) => $w->payments->request(['amount' => '201', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'basketItems' => array_fill(0, 201, ['id' => 'A', 'name' => 'A', 'price' => '1', 'category1' => 'C', 'itemType' => 'VIRTUAL'])], 'pay-1')],
+            'basket total not the amount' => [static fn (WalletClient $w) => $w->payments->request(['amount' => '9901', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'basketItems' => self::basket('9900')], 'pay-1')],
+            'basket item with an insurance field' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [self::basket()[1] + ['insuranceCategory' => 'TRAVEL']]], 'collect-1')],
+            'basket item without category1' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['category1' => ''])]], 'collect-1')],
+            'basket item with a numeric price' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['price' => 1000])]], 'collect-1')],
+            'basket item with an unknown item type' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['itemType' => 'SERVICE'])]], 'collect-1')],
+            'basket item with an unknown unit' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['unit' => 'BOX'])]], 'collect-1')],
+            'basket item with a zero quantity' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['quantity' => '0.000'])]], 'collect-1')],
+            'basket item with four quantity decimals' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['quantity' => '1.2345'])]], 'collect-1')],
+            'basket item with a VAT rate above 100' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['vatRate' => '100.5'])]], 'collect-1')],
+            'basket item with a decimal VAT amount' => [static fn (WalletClient $w) => $w->payments->collect(['code' => '123456789012', 'amount' => '1000', 'currency' => 'TRY', 'basketItems' => [array_merge(self::basket()[1], ['vatAmount' => '1.5'])]], 'collect-1')],
+            'order description too long' => [static fn (WalletClient $w) => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'basketItems' => self::basket(), 'orderDescription' => str_repeat('x', 141)], 'pay-1')],
+            'merchant dynamic QR without a basket' => [static fn (WalletClient $w) => $w->qr->create(['qrType' => WalletQrType::MERCHANT_DYNAMIC, 'currency' => 'TRY', 'amount' => '9900'], 'qr-1')],
+            'basket on a person-to-person QR' => [static fn (WalletClient $w) => $w->qr->create(['qrType' => WalletQrType::P2P_DYNAMIC, 'currency' => 'TRY', 'amount' => '9900', 'basketItems' => self::basket()], 'qr-1')],
+            'order description on a static QR' => [static fn (WalletClient $w) => $w->qr->create(['qrType' => WalletQrType::MERCHANT_STATIC, 'currency' => 'TRY', 'orderDescription' => 'x'], 'qr-1')],
         ];
     }
 
@@ -753,7 +791,7 @@ final class WalletClientTest extends TestCase
             WalletFeeReason::class, WalletFeeRail::class, WalletFeeRecipientType::class, WalletFeeClamp::class,
             WalletFeeSpendRegion::class, WalletFeeCardEntryMode::class,
             WalletFeeAllowanceUnit::class, WalletFeeAllowancePeriod::class, WalletInitiationChannel::class,
-            WalletCardFeeStatus::class,
+            WalletCardFeeStatus::class, WalletBasketUnit::class,
         ];
         foreach ($classes as $class) {
             $reflection = new ReflectionClass($class);
@@ -891,6 +929,53 @@ final class WalletClientTest extends TestCase
         } catch (ApiException $e) {
             $this->assertSame('WALLET_BULK_INSUFFICIENT_FUNDS', $e->getErrorCode());
             $this->assertSame(422, $e->getStatusCode());
+        }
+    }
+
+    // --- Basket --------------------------------------------------------------------------
+
+    public function testABasketIsSentAsTheGatewayValidatesIt(): void
+    {
+        [$wallet, $http] = $this->make();
+        for ($i = 0; $i < 4; $i++) {
+            $http->pushJson(200, self::envelope(['requestId' => self::OPERATION]));
+        }
+        $card = new BasketItem(['id' => 'KUPA-01', 'name' => 'Kupa', 'price' => '9900', 'category1' => 'Ev', 'itemType' => BasketItem::TYPE_PHYSICAL]);
+        $wallet->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerPhone' => '+905350000000', 'basketItems' => [$card], 'orderDescription' => 'Kupa'], 'basket-1');
+        $body = self::bodyOf($http->lastCall());
+        $this->assertSame([['id' => 'KUPA-01', 'price' => '9900', 'name' => 'Kupa', 'category1' => 'Ev', 'itemType' => 'PHYSICAL']], $body['basketItems']);
+        $this->assertSame('Kupa', $body['orderDescription']);
+
+        $item = new WalletBasketItem(['id' => 'SU-05', 'name' => 'Su', 'price' => '1500', 'category1' => 'Gida', 'itemType' => 'PHYSICAL', 'quantity' => '2', 'unit' => WalletBasketUnit::PIECE, 'unitPrice' => '750', 'discountAmount' => '0', 'sku' => null]);
+        $wallet->payments->collect(['code' => '123456789012', 'amount' => '2500', 'currency' => 'TRY', 'basketItems' => [$item, self::basket('2000')[1]]], 'basket-2');
+        $body = self::bodyOf($http->lastCall());
+        $this->assertSame(['id' => 'SU-05', 'price' => '1500', 'name' => 'Su', 'category1' => 'Gida', 'itemType' => 'PHYSICAL', 'quantity' => '2', 'unit' => 'PIECE', 'unitPrice' => '750', 'discountAmount' => '0'], $body['basketItems'][0]);
+
+        $wallet->qr->create(['qrType' => WalletQrType::MERCHANT_DYNAMIC, 'currency' => 'TRY', 'amount' => '9900', 'basketItems' => self::basket()], 'basket-3');
+        $this->assertCount(2, self::bodyOf($http->lastCall())['basketItems']);
+        $wallet->qr->create(['qrType' => WalletQrType::MERCHANT_STATIC, 'currency' => 'TRY'], 'basket-4');
+        $this->assertArrayNotHasKey('basketItems', self::bodyOf($http->lastCall()));
+    }
+
+    public function testBasketValuesFollowTheGateway(): void
+    {
+        $this->assertSame(['PIECE', 'KG', 'G', 'L', 'ML', 'M', 'HOUR', 'DAY', 'MONTH', 'SERVICE'], WalletBasketUnit::ALL);
+        $this->assertSame('WALLET_BASKET_REQUIRED', WalletBasketErrorCode::REQUIRED);
+        $this->assertSame('WALLET_BASKET_INVALID', WalletBasketErrorCode::INVALID);
+        $this->assertSame('WALLET_BASKET_TOTAL_MISMATCH', WalletBasketErrorCode::TOTAL_MISMATCH);
+        $this->assertSame('WALLET_BASKET_TOO_LARGE', WalletBasketErrorCode::TOO_LARGE);
+        $this->assertSame(['id', 'name', 'price', 'category1', 'itemType'], WalletBasketItem::REQUIRED_FIELDS);
+        $this->assertContains('basketItems', WalletRoutes::ROUTES['requestPayment']['required']);
+        $this->assertContains('basketItems', WalletRoutes::ROUTES['collectByCode']['required']);
+        $this->assertContains('basketItems', WalletRoutes::ROUTES['createQr']['optional']);
+
+        [$wallet, $http] = $this->make();
+        $http->pushJson(400, ['status' => 'error', 'code' => 'WALLET_BASKET_TOTAL_MISMATCH', 'message' => 'basketItems: sum of item prices must equal amount']);
+        try {
+            $wallet->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567', 'basketItems' => self::basket()], 'basket-err');
+            $this->fail('expected an ApiException');
+        } catch (ApiException $e) {
+            $this->assertSame(WalletBasketErrorCode::TOTAL_MISMATCH, $e->getErrorCode());
         }
     }
 }
