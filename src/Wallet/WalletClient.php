@@ -79,6 +79,27 @@ final class WalletClient
 
     public WalletBulkPayouts $bulkPayouts;
 
+    /** Event rewards: report customer events, read the rewards they earned, export grants. */
+    public WalletRewards $rewards;
+
+    /** Promo credit: grant a campaign credit to an end user, list and reverse it. */
+    public WalletPromoCredits $promoCredits;
+
+    /** Referrals (invite and earn): referral codes, invites, attaching a referee, funnel and lists. */
+    public WalletReferrals $referrals;
+
+    /** Coupons: redeem, the end user's coupons, campaign coupon codes and redemptions. */
+    public WalletCoupons $coupons;
+
+    /** Quests: an end user's quests and quest progress. */
+    public WalletQuests $quests;
+
+    /** Leaderboards: standings, periods and period standings of a campaign. */
+    public WalletLeaderboards $leaderboards;
+
+    /** Campaigns (wallet:campaign:api): templates, versions, status, display, business-funded budget and reports. */
+    public WalletCampaigns $campaigns;
+
     /**
      * Merchant-vouched customer sessions (`wallet:customer-session:create`); the
      * session then drives the customer's own portal API through
@@ -104,6 +125,13 @@ final class WalletClient
         $this->payments = new WalletPayments($this->invoker);
         $this->qr = new WalletQr($this->invoker);
         $this->bulkPayouts = new WalletBulkPayouts($this->invoker);
+        $this->rewards = new WalletRewards($this->invoker);
+        $this->promoCredits = new WalletPromoCredits($this->invoker);
+        $this->referrals = new WalletReferrals($this->invoker);
+        $this->coupons = new WalletCoupons($this->invoker);
+        $this->quests = new WalletQuests($this->invoker);
+        $this->leaderboards = new WalletLeaderboards($this->invoker);
+        $this->campaigns = new WalletCampaigns($this->invoker);
         $this->customerSessions = new WalletCustomerSessions($this->invoker);
     }
 

@@ -61,6 +61,13 @@ use Lunixi\Sdk\Wallet\WalletRoutes;
 use Lunixi\Sdk\Wallet\WalletTopups;
 use Lunixi\Sdk\Wallet\WalletTransfers;
 use Lunixi\Sdk\Wallet\WalletWithdrawals;
+use Lunixi\Sdk\Wallet\WalletCampaigns;
+use Lunixi\Sdk\Wallet\WalletCoupons;
+use Lunixi\Sdk\Wallet\WalletLeaderboards;
+use Lunixi\Sdk\Wallet\WalletPromoCredits;
+use Lunixi\Sdk\Wallet\WalletQuests;
+use Lunixi\Sdk\Wallet\WalletReferrals;
+use Lunixi\Sdk\Wallet\WalletRewards;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -80,6 +87,7 @@ final class WalletClientTest extends TestCase
     private const BATCH = '10000000-0000-4000-8000-000000000008';
     private const BUSINESS = '10000000-0000-4000-8000-000000000009';
     private const CHALLENGE = '10000000-0000-4000-8000-00000000000a';
+    private const REWARD = '10000000-0000-4000-8000-00000000000b';
 
     /** The sub-clients reachable from WalletClient, by property name. */
     private const SUB_CLIENTS = [
@@ -96,6 +104,13 @@ final class WalletClientTest extends TestCase
         'payments' => WalletPayments::class,
         'qr' => WalletQr::class,
         'bulkPayouts' => WalletBulkPayouts::class,
+        'rewards' => WalletRewards::class,
+        'promoCredits' => WalletPromoCredits::class,
+        'referrals' => WalletReferrals::class,
+        'coupons' => WalletCoupons::class,
+        'quests' => WalletQuests::class,
+        'leaderboards' => WalletLeaderboards::class,
+        'campaigns' => WalletCampaigns::class,
         'customerSessions' => WalletCustomerSessions::class,
     ];
 
@@ -251,6 +266,10 @@ final class WalletClientTest extends TestCase
             'WalletTopups::get' => static fn () => $w->topups->get(self::OPERATION),
             'WalletTopups::refund' => static fn () => $w->topups->refund(self::OPERATION, ['reason' => 'customer request', 'requesterPrincipal' => 'ops-1', 'approverPrincipal' => 'ops-2']),
             'WalletTopups::agent' => static fn () => $w->topups->agent(['agentId' => 'agent-1', 'creditWalletAccountId' => self::ACCOUNT, 'amount' => '10000', 'currency' => 'TRY'], 'agent-topup-1'),
+            'WalletTopups::startMethod' => static fn () => $w->topups->startMethod(['method' => 'OPEN_BANKING', 'creditWalletAccountId' => self::ACCOUNT, 'amount' => '25000', 'currency' => 'TRY'], 'startMethodTopup-1'),
+            'WalletTopups::startLoanVerification' => static fn () => $w->topups->startLoanVerification(self::OPERATION, ['identityNumber' => '00000000000', 'birthDate' => '1990-01-01', 'phone' => '+905301234567']),
+            'WalletTopups::getLoanOffers' => static fn () => $w->topups->getLoanOffers(self::OPERATION, ['verificationId' => 'ver-1', 'code' => '123456']),
+            'WalletTopups::startLoan' => static fn () => $w->topups->startLoan(self::OPERATION, ['offerId' => 'offer-1'], 'startLoanTopupOffer-1'),
 
             'WalletPayments::request' => static fn () => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567', 'orderRef' => 'ORD-1', 'basketItems' => self::basket('9900'), 'orderDescription' => '2 items'], 'pay-ORD-1'),
             'WalletPayments::approve' => static fn () => $w->payments->approve(self::OPERATION, ['buyerEndUserId' => self::END_USER, 'integrityHash' => 'ih_1', 'nonce' => 'n_1'], 'pay-ORD-1-approve'),
@@ -276,6 +295,65 @@ final class WalletClientTest extends TestCase
             'WalletBulkPayouts::reject' => static fn () => $w->bulkPayouts->reject(self::BATCH, ['reason' => 'wrong amounts']),
             'WalletBulkPayouts::process' => static fn () => $w->bulkPayouts->process(self::BATCH),
             'WalletBulkPayouts::retryFailed' => static fn () => $w->bulkPayouts->retryFailed(self::BATCH),
+
+            'WalletRewards::listEventTypes' => static fn () => $w->rewards->listEventTypes(),
+            'WalletRewards::submitEvent' => static fn () => $w->rewards->submitEvent(['programId' => self::PROGRAM, 'eventTypeCode' => 'PURCHASE', 'eventId' => 'evt-1', 'endUserId' => self::END_USER, 'occurredAt' => '2026-12-17T10:00:00Z']),
+            'WalletRewards::dryRunEvent' => static fn () => $w->rewards->dryRunEvent(['programId' => self::PROGRAM, 'eventTypeCode' => 'PURCHASE', 'eventId' => 'evt-1', 'endUserId' => self::END_USER, 'occurredAt' => '2026-12-17T10:00:00Z']),
+            'WalletRewards::attestEvent' => static fn () => $w->rewards->attestEvent(self::REWARD, ['attestation' => 'sig-1']),
+            'WalletRewards::listEvents' => static fn () => $w->rewards->listEvents(),
+            'WalletRewards::getEvent' => static fn () => $w->rewards->getEvent(self::REWARD),
+            'WalletRewards::cancelEvent' => static fn () => $w->rewards->cancelEvent(self::REWARD),
+            'WalletRewards::listAwards' => static fn () => $w->rewards->listAwards(),
+            'WalletRewards::listGrants' => static fn () => $w->rewards->listGrants(),
+            'WalletRewards::exportGrants' => static fn () => $w->rewards->exportGrants(),
+            'WalletRewards::getEarnOpportunities' => static fn () => $w->rewards->getEarnOpportunities(self::END_USER, ['programId' => self::PROGRAM]),
+            'WalletPromoCredits::grant' => static fn () => $w->promoCredits->grant(['programId' => self::PROGRAM, 'campaignId' => self::REWARD, 'endUserId' => self::END_USER, 'amountMinor' => '5000', 'reasonCode' => 'GOODWILL', 'externalRef' => 'promo-1'], 'grantPromoCredit-1'),
+            'WalletPromoCredits::list' => static fn () => $w->promoCredits->list(),
+            'WalletPromoCredits::reverse' => static fn () => $w->promoCredits->reverse(self::REWARD),
+            'WalletReferrals::getOrCreateCode' => static fn () => $w->referrals->getOrCreateCode(self::END_USER),
+            'WalletReferrals::setCustomCode' => static fn () => $w->referrals->setCustomCode(self::END_USER, ['referralCode' => 'ADA2026']),
+            'WalletReferrals::getSummary' => static fn () => $w->referrals->getSummary(self::END_USER),
+            'WalletReferrals::createInvite' => static fn () => $w->referrals->createInvite(self::END_USER, ['phone' => '+905301234567']),
+            'WalletReferrals::listInvites' => static fn () => $w->referrals->listInvites(self::END_USER),
+            'WalletReferrals::validateCode' => static fn () => $w->referrals->validateCode('ADA2026', ['programId' => self::PROGRAM]),
+            'WalletReferrals::attach' => static fn () => $w->referrals->attach(['refereeEndUserId' => self::END_USER]),
+            'WalletReferrals::getFunnel' => static fn () => $w->referrals->getFunnel(),
+            'WalletReferrals::listTopReferrers' => static fn () => $w->referrals->listTopReferrers(['programId' => self::PROGRAM]),
+            'WalletReferrals::list' => static fn () => $w->referrals->list(),
+            'WalletReferrals::get' => static fn () => $w->referrals->get(self::REWARD),
+            'WalletCoupons::redeem' => static fn () => $w->coupons->redeem(['programId' => self::PROGRAM, 'endUserId' => self::END_USER], 'redeemCoupon-1'),
+            'WalletCoupons::listForEndUser' => static fn () => $w->coupons->listForEndUser(self::END_USER, ['programId' => self::PROGRAM]),
+            'WalletCoupons::createCode' => static fn () => $w->coupons->createCode(self::REWARD, ['code' => '123456']),
+            'WalletCoupons::generateCodes' => static fn () => $w->coupons->generateCodes(self::REWARD, ['count' => 10], 'generateCouponCodes-1'),
+            'WalletCoupons::listCodes' => static fn () => $w->coupons->listCodes(self::REWARD),
+            'WalletCoupons::setCodeStatus' => static fn () => $w->coupons->setCodeStatus(self::REWARD, ['status' => 'ACTIVE']),
+            'WalletCoupons::getCodeQr' => static fn () => $w->coupons->getCodeQr(self::REWARD),
+            'WalletCoupons::listRedemptions' => static fn () => $w->coupons->listRedemptions(),
+            'WalletQuests::listForEndUser' => static fn () => $w->quests->listForEndUser(self::END_USER, ['programId' => self::PROGRAM]),
+            'WalletQuests::listProgress' => static fn () => $w->quests->listProgress(),
+            'WalletLeaderboards::get' => static fn () => $w->leaderboards->get(self::REWARD),
+            'WalletLeaderboards::listPeriods' => static fn () => $w->leaderboards->listPeriods(self::REWARD),
+            'WalletLeaderboards::listStandings' => static fn () => $w->leaderboards->listStandings(self::REWARD),
+            'WalletCampaigns::listTemplates' => static fn () => $w->campaigns->listTemplates(),
+            'WalletCampaigns::createFromTemplate' => static fn () => $w->campaigns->createFromTemplate(['templateKey' => 'REFERRAL_BASIC', 'programId' => self::PROGRAM, 'name' => 'Spring', 'asset' => 'TRY', 'rewardQuantity' => '1000']),
+            'WalletCampaigns::list' => static fn () => $w->campaigns->list(),
+            'WalletCampaigns::create' => static fn () => $w->campaigns->create(['programId' => self::PROGRAM, 'name' => 'Spring', 'asset' => 'TRY']),
+            'WalletCampaigns::get' => static fn () => $w->campaigns->get(self::REWARD),
+            'WalletCampaigns::copy' => static fn () => $w->campaigns->copy(self::REWARD),
+            'WalletCampaigns::createVersion' => static fn () => $w->campaigns->createVersion(self::REWARD),
+            'WalletCampaigns::updateVersion' => static fn () => $w->campaigns->updateVersion(self::REWARD),
+            'WalletCampaigns::submitVersion' => static fn () => $w->campaigns->submitVersion(self::REWARD),
+            'WalletCampaigns::setStatus' => static fn () => $w->campaigns->setStatus(self::REWARD, ['targetStatus' => 'PAUSED']),
+            'WalletCampaigns::updateDisplay' => static fn () => $w->campaigns->updateDisplay(self::REWARD, ['displayMetadata' => ['title' => 'Spring']]),
+            'WalletCampaigns::updateEngagementSettings' => static fn () => $w->campaigns->updateEngagementSettings(self::REWARD),
+            'WalletCampaigns::requestSponsorActivation' => static fn () => $w->campaigns->requestSponsorActivation(self::REWARD),
+            'WalletCampaigns::resendSponsorCode' => static fn () => $w->campaigns->resendSponsorCode(self::REWARD),
+            'WalletCampaigns::confirmSponsorCode' => static fn () => $w->campaigns->confirmSponsorCode(self::REWARD, ['code' => '123456']),
+            'WalletCampaigns::cancelSponsorRequest' => static fn () => $w->campaigns->cancelSponsorRequest(self::REWARD),
+            'WalletCampaigns::getSponsorBudget' => static fn () => $w->campaigns->getSponsorBudget(self::REWARD),
+            'WalletCampaigns::increaseSponsorBudget' => static fn () => $w->campaigns->increaseSponsorBudget(self::REWARD, ['newTotalBudgetMinor' => '100000']),
+            'WalletCampaigns::decreaseSponsorBudget' => static fn () => $w->campaigns->decreaseSponsorBudget(self::REWARD, ['newTotalBudgetMinor' => '100000']),
+            'WalletCampaigns::getEngagementReport' => static fn () => $w->campaigns->getEngagementReport(self::REWARD),
 
             'WalletCustomerSessions::start' => static fn () => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store: shop.example', 'locale' => 'tr']), 'cs-start-1'),
             'WalletCustomerSessions::resend' => static fn () => $w->customerSessions->resend(self::customerTarget(['challengeId' => self::CHALLENGE])),
@@ -310,7 +388,9 @@ final class WalletClientTest extends TestCase
 
     /**
      * The WalletRoutes entry a recorded request matches: method plus path
-     * template, `:name` standing for one path segment. Exactly one must match.
+     * template, `:name` standing for one path segment. When several match
+     * (`/referrals/funnel` also fits `/referrals/:referralId`), the most literal
+     * template wins; a tie is a table error.
      *
      * @param array{method:string,url:string} $call
      */
@@ -324,7 +404,12 @@ final class WalletClientTest extends TestCase
                 $matches[] = $name;
             }
         }
-        self::assertCount(1, $matches, "{$call['method']} {$path} must match exactly one wallet route");
+        self::assertNotEmpty($matches, "{$call['method']} {$path} must match a wallet route");
+        $literal = static fn (string $name): int => strlen((string) preg_replace('/:[A-Za-z]+/', '', WalletRoutes::ROUTES[$name]['path']));
+        usort($matches, static fn (string $a, string $b): int => $literal($b) <=> $literal($a));
+        if (count($matches) > 1) {
+            self::assertNotSame($literal($matches[0]), $literal($matches[1]), "{$call['method']} {$path} matches two equally literal routes");
+        }
 
         return $matches[0];
     }
@@ -383,7 +468,7 @@ final class WalletClientTest extends TestCase
         }
     }
 
-    /** Lock: the routes the methods actually hit are exactly the route table — all 66 of them. */
+    /** Lock: the routes the methods actually hit are exactly the route table — all 128 of them. */
     public function testTheMethodsHitEveryRouteOfTheTable(): void
     {
         $hit = array_values(array_unique(array_column($this->runAll(), 'route')));
@@ -391,7 +476,7 @@ final class WalletClientTest extends TestCase
         sort($hit);
         sort($table);
 
-        $this->assertCount(66, $table);
+        $this->assertCount(128, $table);
         $this->assertSame($table, $hit);
     }
 
