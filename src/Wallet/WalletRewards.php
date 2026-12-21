@@ -171,7 +171,7 @@ final class WalletRewards
      * What the end user can earn now (campaigns open to them)
      * (`GET /wallet/end-users/:endUserId/earn-opportunities`).
      *
-     * @param array<string,mixed> $filters programId, language (programId required)
+     * @param array<string,mixed> $filters programId, language, merchantId (only campaigns at this business) (programId required)
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
