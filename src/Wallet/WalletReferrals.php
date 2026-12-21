@@ -48,6 +48,7 @@ final class WalletReferrals
 
     /**
      * The end user's referral summary (code, invites, rewards) (`GET /wallet/end-users/:endUserId/referral`).
+     * `rewardAvailable`: the referral campaign is live and its budget is not used up.
      *
      * @param array<string,mixed> $filters language
      * @return array<string,mixed>
@@ -61,8 +62,11 @@ final class WalletReferrals
 
     /**
      * Invites a phone number on behalf of the end user (`POST /wallet/end-users/:endUserId/referral-invites`).
+     * With sendSms true Lunixi sends the invite SMS with the SMS provider your business set up in the panel
+     * (none: 422, no invite recorded). Returns invite and smsStatus (null without sendSms, else QUEUED; the
+     * outcome arrives as wallet.referral.invite_sms_sent / wallet.referral.invite_sms_failed).
      *
-     * @param array<string,mixed> $request phone
+     * @param array<string,mixed> $request phone; optional sendSms (bool), language (of the SMS text)
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException

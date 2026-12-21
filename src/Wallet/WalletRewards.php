@@ -24,7 +24,7 @@ final class WalletRewards
     /**
      * Reward event types defined for your program (`GET /wallet/reward-event-types`).
      *
-     * @param array<string,mixed> $filters programId
+     * @param array<string,mixed> $filters programId, status (ACTIVE, DISABLED, ARCHIVED; all when omitted)
      * @throws ConfigurationException
      * @throws ApiException
      */
@@ -152,6 +152,22 @@ final class WalletRewards
     }
 
     /**
+     * The unified reward ledger: every reward type (cashback, event, referral, promo credit, coupon, quest,
+     * leaderboard, badge) in one stream, oldest first, as rows and nextCursor; amounts are minor-unit strings.
+     * Permission wallet:report:read (`GET /wallet/reward-ledger/export`).
+     *
+     * @param array<string,mixed> $filters from, to (window at most 366 days), campaignId, endUserId,
+     *   types (comma-separated, e.g. CASHBACK,BADGE), limit (1-1000), cursor
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function exportLedger(array $filters = []): array
+    {
+        return Envelope::data($this->invoker->call('exportRewardLedger', [], null, null, $filters));
+    }
+
+    /**
      * What the end user can earn now (campaigns open to them)
      * (`GET /wallet/end-users/:endUserId/earn-opportunities`).
      *
@@ -163,5 +179,20 @@ final class WalletRewards
     public function getEarnOpportunities(string $endUserId, array $filters): array
     {
         return Envelope::data($this->invoker->call('getEarnOpportunities', ['endUserId' => $endUserId], null, null, $filters));
+    }
+
+    /**
+     * The end user's reward movements (cashback, event reward, referral, promo credit, coupon, quest,
+     * leaderboard), newest first (`GET /wallet/end-users/:endUserId/reward-history`). Items carry rewardKind,
+     * amountMinor, asset, status, campaignId, campaignName, title, description. Permission wallet:enduser:read.
+     *
+     * @param array<string,mixed> $filters language, limit (1-100), cursor, kinds (comma-separated, e.g.
+     *   CASHBACK,EVENT,REFERRAL; at most 10)
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function listHistory(string $endUserId, array $filters = []): WalletPage
+    {
+        return new WalletPage($this->invoker->call('listEndUserRewardHistory', ['endUserId' => $endUserId], null, null, $filters));
     }
 }

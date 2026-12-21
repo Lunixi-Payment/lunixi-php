@@ -85,6 +85,12 @@ final class WalletClient
     /** Promo credit: grant a campaign credit to an end user, list and reverse it. */
     public WalletPromoCredits $promoCredits;
 
+    /** Customer groups: lists, members, bulk add / remove on a manually managed group. */
+    public WalletSegments $segments;
+
+    /** Loyalty of an end user: summary, points ledger, redeem. */
+    public WalletLoyalty $loyalty;
+
     /** Referrals (invite and earn): referral codes, invites, attaching a referee, funnel and lists. */
     public WalletReferrals $referrals;
 
@@ -127,6 +133,8 @@ final class WalletClient
         $this->bulkPayouts = new WalletBulkPayouts($this->invoker);
         $this->rewards = new WalletRewards($this->invoker);
         $this->promoCredits = new WalletPromoCredits($this->invoker);
+        $this->segments = new WalletSegments($this->invoker);
+        $this->loyalty = new WalletLoyalty($this->invoker);
         $this->referrals = new WalletReferrals($this->invoker);
         $this->coupons = new WalletCoupons($this->invoker);
         $this->quests = new WalletQuests($this->invoker);

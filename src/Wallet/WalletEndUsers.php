@@ -155,6 +155,37 @@ final class WalletEndUsers
     }
 
     /**
+     * Closes the end user (`POST /wallet/end-users/:endUserId/close`): every balance must be zero
+     * (409 WALLET_BALANCE_NOT_ZERO) and nothing may be pending (409 WALLET_ENDUSER_PENDING_OPERATIONS);
+     * pending rewards are taken back. Returns `endUser`.
+     *
+     * @param array{reason?:string} $request
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function close(string $endUserId, array $request, string $idempotencyKey): array
+    {
+        return Envelope::data($this->invoker->call('closeEndUser', ['endUserId' => $endUserId], $request, $idempotencyKey));
+    }
+
+    /**
+     * Reopens a CLOSED end user, a returning customer (`POST /wallet/end-users/:endUserId/reopen`).
+     * `externalCustomerId` links the customer's new number at your business (kept when omitted); when
+     * another end user has it the gateway answers 409 WALLET_ENDUSER_EXISTS with
+     * `details` {endUserId, status, matchedBy} (ApiException::getResponseBody()['details']). Returns `endUser`.
+     *
+     * @param array{reason?:string,externalCustomerId?:string} $request
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function reopen(string $endUserId, array $request, string $idempotencyKey): array
+    {
+        return Envelope::data($this->invoker->call('reopenEndUser', ['endUserId' => $endUserId], $request, $idempotencyKey));
+    }
+
+    /**
      * Balances of every account of the end user, in minor-unit strings.
      *
      * @return array<string,mixed>

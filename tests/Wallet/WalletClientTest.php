@@ -64,10 +64,12 @@ use Lunixi\Sdk\Wallet\WalletWithdrawals;
 use Lunixi\Sdk\Wallet\WalletCampaigns;
 use Lunixi\Sdk\Wallet\WalletCoupons;
 use Lunixi\Sdk\Wallet\WalletLeaderboards;
+use Lunixi\Sdk\Wallet\WalletLoyalty;
 use Lunixi\Sdk\Wallet\WalletPromoCredits;
 use Lunixi\Sdk\Wallet\WalletQuests;
 use Lunixi\Sdk\Wallet\WalletReferrals;
 use Lunixi\Sdk\Wallet\WalletRewards;
+use Lunixi\Sdk\Wallet\WalletSegments;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -106,6 +108,8 @@ final class WalletClientTest extends TestCase
         'bulkPayouts' => WalletBulkPayouts::class,
         'rewards' => WalletRewards::class,
         'promoCredits' => WalletPromoCredits::class,
+        'segments' => WalletSegments::class,
+        'loyalty' => WalletLoyalty::class,
         'referrals' => WalletReferrals::class,
         'coupons' => WalletCoupons::class,
         'quests' => WalletQuests::class,
@@ -224,6 +228,8 @@ final class WalletClientTest extends TestCase
             'WalletEndUsers::get' => static fn () => $w->endUsers->get(self::END_USER),
             'WalletEndUsers::getByExternalId' => static fn () => $w->endUsers->getByExternalId('cust-1', self::PROGRAM),
             'WalletEndUsers::freeze' => static fn () => $w->endUsers->freeze(self::END_USER, ['reason' => 'fraud review'], 'eu-freeze-1'),
+            'WalletEndUsers::close' => static fn () => $w->endUsers->close(self::END_USER, ['reason' => 'customer request'], 'eu-close-1'),
+            'WalletEndUsers::reopen' => static fn () => $w->endUsers->reopen(self::END_USER, ['reason' => 'returning customer', 'externalCustomerId' => 'cust-2'], 'eu-reopen-1'),
             'WalletEndUsers::getBalances' => static fn () => $w->endUsers->getBalances(self::END_USER),
             'WalletEndUsers::getKycLevel' => static fn () => $w->endUsers->getKycLevel(self::END_USER),
             'WalletEndUsers::updateKycLevel' => static fn () => $w->endUsers->updateKycLevel(self::END_USER, ['kycLevel' => WalletKycLevel::SUBSTANTIAL, 'sourceRef' => 'kyc-session-9'], 'eu-kyc-9'),
@@ -273,6 +279,7 @@ final class WalletClientTest extends TestCase
 
             'WalletPayments::request' => static fn () => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567', 'orderRef' => 'ORD-1', 'basketItems' => self::basket('9900'), 'orderDescription' => '2 items'], 'pay-ORD-1'),
             'WalletPayments::approve' => static fn () => $w->payments->approve(self::OPERATION, ['buyerEndUserId' => self::END_USER, 'integrityHash' => 'ih_1', 'nonce' => 'n_1'], 'pay-ORD-1-approve'),
+            'WalletPayments::quote' => static fn () => $w->payments->quote(['amount' => '9900', 'currency' => 'TRY', 'buyerWalletNo' => '5001234567', 'couponCode' => 'YAZ2027', 'pointsToUse' => '500']),
             'WalletPayments::collect' => static fn () => $w->payments->collect(['code' => '123456789012', 'amount' => '4500', 'currency' => 'TRY', 'basketItems' => self::basket('4500')], 'collect-1'),
             'WalletPayments::get' => static fn () => $w->payments->get(self::OPERATION),
             'WalletPayments::getCommission' => static fn () => $w->payments->getCommission(self::BUSINESS),
@@ -296,7 +303,7 @@ final class WalletClientTest extends TestCase
             'WalletBulkPayouts::process' => static fn () => $w->bulkPayouts->process(self::BATCH),
             'WalletBulkPayouts::retryFailed' => static fn () => $w->bulkPayouts->retryFailed(self::BATCH),
 
-            'WalletRewards::listEventTypes' => static fn () => $w->rewards->listEventTypes(),
+            'WalletRewards::listEventTypes' => static fn () => $w->rewards->listEventTypes(['status' => 'ACTIVE']),
             'WalletRewards::submitEvent' => static fn () => $w->rewards->submitEvent(['programId' => self::PROGRAM, 'eventTypeCode' => 'PURCHASE', 'eventId' => 'evt-1', 'endUserId' => self::END_USER, 'occurredAt' => '2026-12-17T10:00:00Z']),
             'WalletRewards::dryRunEvent' => static fn () => $w->rewards->dryRunEvent(['programId' => self::PROGRAM, 'eventTypeCode' => 'PURCHASE', 'eventId' => 'evt-1', 'endUserId' => self::END_USER, 'occurredAt' => '2026-12-17T10:00:00Z']),
             'WalletRewards::attestEvent' => static fn () => $w->rewards->attestEvent(self::REWARD, ['attestation' => 'sig-1']),
@@ -307,13 +314,22 @@ final class WalletClientTest extends TestCase
             'WalletRewards::listGrants' => static fn () => $w->rewards->listGrants(),
             'WalletRewards::exportGrants' => static fn () => $w->rewards->exportGrants(),
             'WalletRewards::getEarnOpportunities' => static fn () => $w->rewards->getEarnOpportunities(self::END_USER, ['programId' => self::PROGRAM]),
+            'WalletRewards::listHistory' => static fn () => $w->rewards->listHistory(self::END_USER, ['language' => 'tr', 'limit' => 20, 'kinds' => 'CASHBACK,REFERRAL']),
+            'WalletRewards::exportLedger' => static fn () => $w->rewards->exportLedger(['types' => 'CASHBACK,BADGE']),
+            'WalletSegments::list' => static fn () => $w->segments->list(),
+            'WalletSegments::listMembers' => static fn () => $w->segments->listMembers(self::REWARD, ['limit' => 50]),
+            'WalletSegments::addMembers' => static fn () => $w->segments->addMembers(self::REWARD, ['endUserIds' => [self::END_USER], 'reason' => 'store opening list'], 'addSegmentMembers-1'),
+            'WalletSegments::removeMembers' => static fn () => $w->segments->removeMembers(self::REWARD, ['endUserIds' => [self::END_USER], 'reason' => 'store opening list'], 'removeSegmentMembers-1'),
+            'WalletLoyalty::getSummary' => static fn () => $w->loyalty->getSummary(self::END_USER),
+            'WalletLoyalty::listLedger' => static fn () => $w->loyalty->listLedger(self::END_USER, ['limit' => 20]),
+            'WalletLoyalty::redeem' => static fn () => $w->loyalty->redeem(self::END_USER, ['loyaltyProgramId' => self::PROGRAM, 'walletAccountId' => self::ACCOUNT, 'points' => '500'], 'redeemLoyaltyPoints-1'),
             'WalletPromoCredits::grant' => static fn () => $w->promoCredits->grant(['programId' => self::PROGRAM, 'campaignId' => self::REWARD, 'endUserId' => self::END_USER, 'amountMinor' => '5000', 'reasonCode' => 'GOODWILL', 'externalRef' => 'promo-1'], 'grantPromoCredit-1'),
             'WalletPromoCredits::list' => static fn () => $w->promoCredits->list(),
             'WalletPromoCredits::reverse' => static fn () => $w->promoCredits->reverse(self::REWARD),
             'WalletReferrals::getOrCreateCode' => static fn () => $w->referrals->getOrCreateCode(self::END_USER),
             'WalletReferrals::setCustomCode' => static fn () => $w->referrals->setCustomCode(self::END_USER, ['referralCode' => 'ADA2026']),
             'WalletReferrals::getSummary' => static fn () => $w->referrals->getSummary(self::END_USER),
-            'WalletReferrals::createInvite' => static fn () => $w->referrals->createInvite(self::END_USER, ['phone' => '+905301234567']),
+            'WalletReferrals::createInvite' => static fn () => $w->referrals->createInvite(self::END_USER, ['phone' => '+905301234567', 'sendSms' => true, 'language' => 'tr']),
             'WalletReferrals::listInvites' => static fn () => $w->referrals->listInvites(self::END_USER),
             'WalletReferrals::validateCode' => static fn () => $w->referrals->validateCode('ADA2026', ['programId' => self::PROGRAM]),
             'WalletReferrals::attach' => static fn () => $w->referrals->attach(['refereeEndUserId' => self::END_USER]),
@@ -344,8 +360,10 @@ final class WalletClientTest extends TestCase
             'WalletCampaigns::updateVersion' => static fn () => $w->campaigns->updateVersion(self::REWARD),
             'WalletCampaigns::submitVersion' => static fn () => $w->campaigns->submitVersion(self::REWARD),
             'WalletCampaigns::setStatus' => static fn () => $w->campaigns->setStatus(self::REWARD, ['targetStatus' => 'PAUSED']),
+            'WalletCampaigns::resume' => static fn () => $w->campaigns->resume(self::REWARD),
             'WalletCampaigns::updateDisplay' => static fn () => $w->campaigns->updateDisplay(self::REWARD, ['displayMetadata' => ['title' => 'Spring']]),
             'WalletCampaigns::updateEngagementSettings' => static fn () => $w->campaigns->updateEngagementSettings(self::REWARD),
+            'WalletCampaigns::updateCouponPaymentSettings' => static fn () => $w->campaigns->updateCouponPaymentSettings(self::REWARD, ['usableAtPayment' => false]),
             'WalletCampaigns::requestSponsorActivation' => static fn () => $w->campaigns->requestSponsorActivation(self::REWARD),
             'WalletCampaigns::resendSponsorCode' => static fn () => $w->campaigns->resendSponsorCode(self::REWARD),
             'WalletCampaigns::confirmSponsorCode' => static fn () => $w->campaigns->confirmSponsorCode(self::REWARD, ['code' => '123456']),
@@ -354,6 +372,12 @@ final class WalletClientTest extends TestCase
             'WalletCampaigns::increaseSponsorBudget' => static fn () => $w->campaigns->increaseSponsorBudget(self::REWARD, ['newTotalBudgetMinor' => '100000']),
             'WalletCampaigns::decreaseSponsorBudget' => static fn () => $w->campaigns->decreaseSponsorBudget(self::REWARD, ['newTotalBudgetMinor' => '100000']),
             'WalletCampaigns::getEngagementReport' => static fn () => $w->campaigns->getEngagementReport(self::REWARD),
+            'WalletCampaigns::requestBudgetChange' => static fn () => $w->campaigns->requestBudgetChange(self::REWARD, ['newBudgetMinor' => '2500000', 'reason' => 'holiday demand']),
+            'WalletCampaigns::listBudgetChanges' => static fn () => $w->campaigns->listBudgetChanges(self::REWARD, ['status' => 'PENDING', 'limit' => 20]),
+            'WalletCampaigns::getAnnouncement' => static fn () => $w->campaigns->getAnnouncement(self::REWARD),
+            'WalletCampaigns::setAnnouncement' => static fn () => $w->campaigns->setAnnouncement(self::REWARD, ['channels' => ['IN_APP', 'EMAIL'], 'audience' => 'SEGMENT', 'segmentId' => self::REWARD, 'title' => 'Weekend cashback', 'body' => '10 percent back on weekend payments.', 'sendAt' => '2027-03-06T10:00:00+03:00']),
+            'WalletCampaigns::removeAnnouncement' => static fn () => $w->campaigns->removeAnnouncement(self::REWARD),
+            'WalletCampaigns::previewAnnouncement' => static fn () => $w->campaigns->previewAnnouncement(self::REWARD, ['channels' => ['SMS'], 'audience' => 'CAMPAIGN_ELIGIBLE', 'title' => 'Weekend cashback', 'body' => '10 percent back.']),
 
             'WalletCustomerSessions::start' => static fn () => $w->customerSessions->start(self::customerTarget(['clientLabel' => 'Store: shop.example', 'locale' => 'tr']), 'cs-start-1'),
             'WalletCustomerSessions::resend' => static fn () => $w->customerSessions->resend(self::customerTarget(['challengeId' => self::CHALLENGE])),
@@ -468,7 +492,7 @@ final class WalletClientTest extends TestCase
         }
     }
 
-    /** Lock: the routes the methods actually hit are exactly the route table — all 128 of them. */
+    /** Lock: the routes the methods actually hit are exactly the route table — all 148 of them. */
     public function testTheMethodsHitEveryRouteOfTheTable(): void
     {
         $hit = array_values(array_unique(array_column($this->runAll(), 'route')));
@@ -476,7 +500,7 @@ final class WalletClientTest extends TestCase
         sort($hit);
         sort($table);
 
-        $this->assertCount(128, $table);
+        $this->assertCount(148, $table);
         $this->assertSame($table, $hit);
     }
 

@@ -167,6 +167,20 @@ final class WalletRoutes
             'idempotencyKey' => true,
             'optional' => ['reason'],
         ],
+        // Close: every balance zero and nothing pending. Reopen: a CLOSED end user comes back,
+        // optionally under a new externalCustomerId (409 WALLET_ENDUSER_EXISTS when another has it).
+        'closeEndUser' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/end-users/:endUserId/close',
+            'idempotencyKey' => true,
+            'optional' => ['reason'],
+        ],
+        'reopenEndUser' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/end-users/:endUserId/reopen',
+            'idempotencyKey' => true,
+            'optional' => ['reason', 'externalCustomerId'],
+        ],
         'getBalances' => [
             'method' => 'GET',
             'path' => '/api/v1/wallet/end-users/:endUserId/balances',
@@ -404,7 +418,15 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/payments/buy',
             'idempotencyKey' => true,
             'required' => ['amount', 'currency', 'paymentPurpose', 'basketItems'],
-            'optional' => ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription'],
+            'optional' => ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
+        ],
+        // Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
+        'quotePaymentDiscount' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/payments/quote',
+            'idempotencyKey' => false,
+            'required' => ['amount', 'currency'],
+            'optional' => ['buyerWalletNo', 'buyerPhone', 'couponCode', 'pointsToUse'],
         ],
         'approvePayment' => [
             'method' => 'POST',
@@ -418,7 +440,9 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/collect',
             'idempotencyKey' => true,
             'required' => ['code', 'amount', 'currency', 'basketItems'],
-            'optional' => ['orderRef', 'paymentPurpose', 'locale', 'orderDescription'],
+            // No pointsToUse: the customer attaches points to the payment code in the app
+            // (400 WALLET_POINTS_NOT_ACCEPTED).
+            'optional' => ['orderRef', 'paymentPurpose', 'locale', 'orderDescription', 'couponCode'],
         ],
         'getPayment' => [
             'method' => 'GET',
@@ -534,7 +558,7 @@ final class WalletRoutes
             'method' => 'GET',
             'path' => '/api/v1/wallet/reward-event-types',
             'idempotencyKey' => false,
-            'query' => ['programId'],
+            'query' => ['programId', 'status'],
         ],
         'submitRewardEvent' => [
             'method' => 'POST',
@@ -598,6 +622,13 @@ final class WalletRoutes
             'query' => ['programId', 'language'],
             'requiredQuery' => ['programId'],
         ],
+        // The end user's reward movements, newest first, cursor paged; kinds comma-separated.
+        'listEndUserRewardHistory' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/end-users/:endUserId/reward-history',
+            'idempotencyKey' => false,
+            'query' => ['language', 'limit', 'cursor', 'kinds'],
+        ],
         // Promo credit, granted from a campaign budget.
         'grantPromoCredit' => [
             'method' => 'POST',
@@ -619,6 +650,54 @@ final class WalletRoutes
             'optional' => ['reason'],
         ],
         // Referrals (invite and earn).
+        'exportRewardLedger' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/reward-ledger/export',
+            'idempotencyKey' => false,
+            'query' => ['from', 'to', 'campaignId', 'endUserId', 'types', 'limit', 'cursor'],
+        ],
+        'listSegments' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/segments',
+            'idempotencyKey' => false,
+            'query' => ['programId'],
+        ],
+        'listSegmentMembers' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/segments/:segmentId/members',
+            'idempotencyKey' => false,
+            'query' => ['limit', 'cursor'],
+        ],
+        'addSegmentMembers' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/segments/:segmentId/members',
+            'idempotencyKey' => true,
+            'required' => ['endUserIds', 'reason'],
+        ],
+        'removeSegmentMembers' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/segments/:segmentId/members/remove',
+            'idempotencyKey' => true,
+            'required' => ['endUserIds', 'reason'],
+        ],
+        'getLoyaltySummary' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/end-users/:endUserId/loyalty',
+            'idempotencyKey' => false,
+            'query' => ['loyaltyProgramId', 'expiringWithinDays'],
+        ],
+        'listLoyaltyLedger' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/end-users/:endUserId/loyalty/ledger',
+            'idempotencyKey' => false,
+            'query' => ['loyaltyProgramId', 'limit', 'cursor'],
+        ],
+        'redeemLoyaltyPoints' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/end-users/:endUserId/loyalty/redeem',
+            'idempotencyKey' => true,
+            'required' => ['loyaltyProgramId', 'walletAccountId', 'points'],
+        ],
         'getOrCreateReferralCode' => [
             'method' => 'POST',
             'path' => '/api/v1/wallet/end-users/:endUserId/referral-code',
@@ -642,6 +721,8 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/end-users/:endUserId/referral-invites',
             'idempotencyKey' => false,
             'required' => ['phone'],
+            // sendSms: true — Lunixi sends the invite SMS with the business's SMS provider.
+            'optional' => ['sendSms', 'language'],
         ],
         'listReferralInvites' => [
             'method' => 'GET',
@@ -833,6 +914,12 @@ final class WalletRoutes
             'idempotencyKey' => false,
             'required' => ['targetStatus'],
         ],
+        // Resumes a paused campaign on its approved version (not a new go-live).
+        'resumeCampaign' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/resume',
+            'idempotencyKey' => false,
+        ],
         'updateCampaignDisplay' => [
             'method' => 'PUT',
             'path' => '/api/v1/wallet/campaigns/:campaignId/display',
@@ -844,6 +931,14 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/campaigns/:campaignId/engagement-settings',
             'idempotencyKey' => false,
             'optional' => ['rewardType', 'rewardOptions', 'variants'],
+        ],
+        // Payment-time use of a coupon campaign's coupons (also on a live campaign).
+        'updateCampaignCouponPaymentSettings' => [
+            'method' => 'PUT',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/coupon-payment',
+            'idempotencyKey' => false,
+            'required' => ['usableAtPayment'],
+            'optional' => ['minPaymentAmountMinor'],
         ],
         'requestSponsorActivation' => [
             'method' => 'POST',
@@ -888,6 +983,45 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/campaigns/:campaignId/engagement-report',
             'idempotencyKey' => false,
             'query' => ['from', 'to'],
+        ],
+        // Budget change of a live campaign you fund yourself (not business-funded); another person
+        // approves it in the panel.
+        'requestCampaignBudgetChange' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/budget-changes',
+            'idempotencyKey' => false,
+            'required' => ['newBudgetMinor', 'reason'],
+        ],
+        'listCampaignBudgetChanges' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/budget-changes',
+            'idempotencyKey' => false,
+            'query' => ['status', 'limit'],
+        ],
+        // Campaign announcement: sent once when the campaign first goes live; changeable only before that.
+        'getCampaignAnnouncement' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/announcement',
+            'idempotencyKey' => false,
+        ],
+        'setCampaignAnnouncement' => [
+            'method' => 'PUT',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/announcement',
+            'idempotencyKey' => false,
+            'required' => ['channels', 'audience', 'title', 'body'],
+            'optional' => ['segmentId', 'sendAt'],
+        ],
+        'removeCampaignAnnouncement' => [
+            'method' => 'DELETE',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/announcement',
+            'idempotencyKey' => false,
+        ],
+        'previewCampaignAnnouncement' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/announcement/preview',
+            'idempotencyKey' => false,
+            'required' => ['channels', 'audience', 'title', 'body'],
+            'optional' => ['segmentId', 'sendAt'],
         ],
         // Top-up by open banking / request-to-pay / shopping loan (`method`); the loan steps
         // follow the operation the method top-up returned.

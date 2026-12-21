@@ -156,6 +156,20 @@ final class WalletCampaigns
     }
 
     /**
+     * Resumes a paused campaign on its approved version, PAUSED to ACTIVE (`POST /wallet/campaigns/:campaignId/resume`);
+     * not a new go-live, which stays four-eyes. Refused when the end date has passed (409
+     * WALLET_CAMPAIGN_ENDS_AT_PASSED) or the budget is used up (409 WALLET_CAMPAIGN_BUDGET_EXHAUSTED).
+     *
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function resume(string $campaignId): array
+    {
+        return Envelope::data($this->invoker->call('resumeCampaign', ['campaignId' => $campaignId]));
+    }
+
+    /**
      * Replaces what the customer sees (displayMetadata) (`PUT /wallet/campaigns/:campaignId/display`).
      *
      * @param array<string,mixed> $request displayMetadata
@@ -180,6 +194,22 @@ final class WalletCampaigns
     public function updateEngagementSettings(string $campaignId, array $request = []): array
     {
         return Envelope::data($this->invoker->call('updateCampaignEngagementSettings', ['campaignId' => $campaignId], $request));
+    }
+
+    /**
+     * Turns payment-time use of a coupon campaign's coupons on or off, also on a live campaign
+     * (`PUT /wallet/campaigns/:campaignId/coupon-payment`). Turning it on needs a cash reward and a named payer
+     * account. Returns campaign and couponPayment {usableAtPayment, minPaymentAmountMinor}.
+     *
+     * @param array<string,mixed> $request usableAtPayment (bool); optional minPaymentAmountMinor (positive integer
+     *   string, only when on; omitted = no minimum)
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function updateCouponPaymentSettings(string $campaignId, array $request): array
+    {
+        return Envelope::data($this->invoker->call('updateCampaignCouponPaymentSettings', ['campaignId' => $campaignId], $request));
     }
 
     /**
@@ -284,5 +314,90 @@ final class WalletCampaigns
     public function getEngagementReport(string $campaignId, array $filters = []): array
     {
         return Envelope::data($this->invoker->call('getCampaignEngagementReport', ['campaignId' => $campaignId], null, null, $filters));
+    }
+
+    /**
+     * Requests a new total budget for a live campaign you fund yourself (not business-funded); another
+     * authorised person approves it in the panel. Returns `change` (`POST /wallet/campaigns/:campaignId/budget-changes`).
+     *
+     * @param array<string,mixed> $request newBudgetMinor (positive integer string, not below spent + reserved),
+     *   reason (3-400 characters)
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function requestBudgetChange(string $campaignId, array $request): array
+    {
+        return Envelope::data($this->invoker->call('requestCampaignBudgetChange', ['campaignId' => $campaignId], $request));
+    }
+
+    /**
+     * Budget change requests of a campaign and their decisions, newest first, as `changes`
+     * (`GET /wallet/campaigns/:campaignId/budget-changes`).
+     *
+     * @param array<string,mixed> $filters status (PENDING, APPLIED, REJECTED, CANCELLED), limit (1-100, default 20)
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function listBudgetChanges(string $campaignId, array $filters = []): array
+    {
+        return Envelope::data($this->invoker->call('listCampaignBudgetChanges', ['campaignId' => $campaignId], null, null, $filters));
+    }
+
+    /**
+     * The campaign announcement as `announcement` (null without one) and `editable`
+     * (`GET /wallet/campaigns/:campaignId/announcement`).
+     *
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function getAnnouncement(string $campaignId): array
+    {
+        return Envelope::data($this->invoker->call('getCampaignAnnouncement', ['campaignId' => $campaignId]));
+    }
+
+    /**
+     * Saves the announcement sent once when the campaign first goes live; only before that
+     * (`PUT /wallet/campaigns/:campaignId/announcement`).
+     *
+     * @param array<string,mixed> $request channels (1-3 of IN_APP, EMAIL, SMS), audience (CAMPAIGN_ELIGIBLE or
+     *   SEGMENT), segmentId (required with SEGMENT), title (1-160, one line), body (1-4000; at most 320 with SMS),
+     *   optional sendAt (ISO 8601 with a time zone; sent at the later of first go-live and sendAt)
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function setAnnouncement(string $campaignId, array $request): array
+    {
+        return Envelope::data($this->invoker->call('setCampaignAnnouncement', ['campaignId' => $campaignId], $request));
+    }
+
+    /**
+     * Removes the announcement; only before the campaign first goes live
+     * (`DELETE /wallet/campaigns/:campaignId/announcement`).
+     *
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function removeAnnouncement(string $campaignId): array
+    {
+        return Envelope::data($this->invoker->call('removeCampaignAnnouncement', ['campaignId' => $campaignId]));
+    }
+
+    /**
+     * How many consenting customers the announcement would reach now: recipients, byChannel, scanned,
+     * capped. Saves nothing (`POST /wallet/campaigns/:campaignId/announcement/preview`).
+     *
+     * @param array<string,mixed> $request same fields as setAnnouncement()
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function previewAnnouncement(string $campaignId, array $request): array
+    {
+        return Envelope::data($this->invoker->call('previewCampaignAnnouncement', ['campaignId' => $campaignId], $request));
     }
 }

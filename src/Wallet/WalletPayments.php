@@ -33,8 +33,13 @@ final class WalletPayments
      * BasketItem), at most 200, prices adding up to `amount`. `orderDescription` (at most 140
      * characters) is the order title the buyer sees.
      *
+     * Optional `couponCode` and `pointsToUse` (positive integer string) apply a coupon and loyalty points
+     * at payment; the answer adds `discountTotal`, `customerCharge` (taken from the buyer's balance:
+     * buyerTotalCharge − discountTotal) and `discounts`. The business receives the full `amount`.
+     *
      * @param array<string,mixed> $request amount, currency, paymentPurpose, basketItems; optional
-     *   buyerWalletNo, buyerPhone, orderRef, cashierRef, otpDestination, otpChannel, locale, orderDescription.
+     *   buyerWalletNo, buyerPhone, orderRef, cashierRef, otpDestination, otpChannel, locale, orderDescription,
+     *   couponCode, pointsToUse.
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
@@ -42,6 +47,21 @@ final class WalletPayments
     public function request(array $request, string $idempotencyKey): array
     {
         return Envelope::data($this->invoker->call('requestPayment', [], $request, $idempotencyKey));
+    }
+
+    /**
+     * Coupon / points preview at payment: coupon discount, points used and their value, remaining amount and
+     * the most points usable (`POST /wallet/payments/quote`). Reserves nothing; fees and tax are not part of it.
+     *
+     * @param array<string,mixed> $request amount, currency; optional buyerWalletNo, buyerPhone, couponCode,
+     *   pointsToUse (omit it to read only maxUsablePoints).
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function quote(array $request): array
+    {
+        return Envelope::data($this->invoker->call('quotePaymentDiscount', [], $request));
     }
 
     /**
@@ -59,10 +79,12 @@ final class WalletPayments
      * Collects with the payment code the buyer shows (customer-presented).
      *
      * `basketItems` is required: the lines of the till receipt, prices adding up to `amount`. A
-     * basket error is answered before the code is used up.
+     * basket error is answered before the code is used up. Optional `couponCode` applies a coupon at
+     * payment; points are chosen by the customer when creating the code (`pointsToUse` here is refused,
+     * 400 WALLET_POINTS_NOT_ACCEPTED). The answer carries `discountTotal`, `customerCharge` and `discounts`.
      *
      * @param array<string,mixed> $request code, amount, currency, basketItems; optional orderRef,
-     *   paymentPurpose, locale, orderDescription.
+     *   paymentPurpose, locale, orderDescription, couponCode.
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
@@ -75,7 +97,8 @@ final class WalletPayments
     /**
      * `operation` carries `basketItems` (each with `lineNo`), `orderDescription`,
      * `basketItemCount` and `basketDigest` ({@see WalletBasketItem::DETAIL_FIELDS}); all four are
-     * null without a basket.
+     * null without a basket. `discountAmount` is the coupon / points discount ("0" without one) and
+     * `discounts` its lines (empty without one).
      *
      * @return array<string,mixed> `{operation, history}`
      * @throws ConfigurationException
