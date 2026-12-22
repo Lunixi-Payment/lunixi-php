@@ -39,9 +39,13 @@ final class WalletEndUsers
      * Replays with the same Idempotency-Key are safe; send the phone in E.164
      * (`+90…`): the wallet hashes digits, so `0532…` and `+90532…` differ.
      *
-     * @param array<string,mixed> $request programId, accountType (WalletAccountType), phone; optional
-     *   externalCustomerId, kycRef, kycLevelCache, displayName, corporateAccountId, defaultCurrency,
-     *   customerContact ({email}).
+     * `phone` is required for PERSONAL. A BUSINESS end user may be opened without it (e.g. the owner
+     * already has a personal wallet with that phone); then `externalCustomerId` is required,
+     * `phoneMasked` is null and the wallet cannot be found by phone.
+     *
+     * @param array<string,mixed> $request programId, accountType (WalletAccountType), phone (PERSONAL);
+     *   optional externalCustomerId (required for BUSINESS without phone), kycRef, kycLevelCache,
+     *   displayName, corporateAccountId, defaultCurrency, customerContact ({email}).
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws WalletCustomerContactException 409 `WALLET_CUSTOMER_CONTACT_PINNED` | `_CONFLICT`,
@@ -54,11 +58,34 @@ final class WalletEndUsers
         if (array_key_exists('customerContact', $request) && $request['customerContact'] !== null) {
             self::checkCustomerContact($request);
         }
+        self::checkPhone($request);
 
         try {
             return Envelope::data($this->invoker->call('createEndUser', [], $request, $idempotencyKey));
         } catch (ApiException $error) {
             throw WalletCustomerErrors::map($error);
+        }
+    }
+
+    /**
+     * PERSONAL needs a phone; a BUSINESS end user without one needs externalCustomerId.
+     *
+     * @param array<string,mixed> $request
+     * @throws ConfigurationException
+     */
+    private static function checkPhone(array $request): void
+    {
+        /** @param mixed $value */
+        $hasText = static fn ($value): bool => is_string($value) && trim($value) !== '';
+        if ($hasText($request['phone'] ?? null)) {
+            return;
+        }
+        $accountType = $request['accountType'] ?? null;
+        if ($accountType !== WalletAccountType::BUSINESS) {
+            throw new ConfigurationException('createEndUser requires phone for accountType ' . (is_string($accountType) ? $accountType : 'PERSONAL') . '.');
+        }
+        if (!$hasText($request['externalCustomerId'] ?? null)) {
+            throw new ConfigurationException('createEndUser requires externalCustomerId for a BUSINESS end user without phone.');
         }
     }
 

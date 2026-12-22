@@ -254,6 +254,8 @@ final class WalletClientTest extends TestCase
             'WalletTransfers::quoteW2W' => static fn () => $w->transfers->quoteW2W(self::w2wQuote()),
             'WalletTransfers::initiateW2W' => static fn () => $w->transfers->initiateW2W(self::w2wQuote(['otpChannel' => WalletOtpChannel::SMS]), 'w2w-order-1042'),
             'WalletTransfers::completeW2W' => static fn () => $w->transfers->completeW2W(self::OPERATION, self::completion(), 'w2w-order-1042-complete'),
+            'WalletTransfers::resendW2WOtp' => static fn () => $w->transfers->resendW2WOtp(self::OPERATION, ['endUserId' => self::END_USER, 'locale' => 'tr']),
+            'WalletTransfers::cancelW2W' => static fn () => $w->transfers->cancelW2W(self::OPERATION, ['endUserId' => self::END_USER]),
             'WalletTransfers::quoteW2Iban' => static fn () => $w->transfers->quoteW2Iban(self::ibanQuote()),
             'WalletTransfers::initiateW2Iban' => static fn () => $w->transfers->initiateW2Iban(self::ibanQuote(), 'w2iban-1'),
             'WalletTransfers::completeW2Iban' => static fn () => $w->transfers->completeW2Iban(self::OPERATION, self::completion(), 'w2iban-1-complete'),
@@ -278,6 +280,7 @@ final class WalletClientTest extends TestCase
             'WalletTopups::startLoan' => static fn () => $w->topups->startLoan(self::OPERATION, ['offerId' => 'offer-1'], 'startLoanTopupOffer-1'),
 
             'WalletPayments::request' => static fn () => $w->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567', 'orderRef' => 'ORD-1', 'basketItems' => self::basket('9900'), 'orderDescription' => '2 items'], 'pay-ORD-1'),
+            'WalletPayments::platformBuy' => static fn () => $w->payments->platformBuy(['businessExternalCustomerId' => 'business-4821', 'buyerExternalCustomerId' => 'user-1093', 'amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'orderRef' => 'ORD-P1', 'basketItems' => self::basket('9900'), 'orderDescription' => '2 items'], 'pay-platform-ORD-P1'),
             'WalletPayments::approve' => static fn () => $w->payments->approve(self::OPERATION, ['buyerEndUserId' => self::END_USER, 'integrityHash' => 'ih_1', 'nonce' => 'n_1'], 'pay-ORD-1-approve'),
             'WalletPayments::quote' => static fn () => $w->payments->quote(['amount' => '9900', 'currency' => 'TRY', 'buyerWalletNo' => '5001234567', 'couponCode' => 'YAZ2027', 'pointsToUse' => '500']),
             'WalletPayments::collect' => static fn () => $w->payments->collect(['code' => '123456789012', 'amount' => '4500', 'currency' => 'TRY', 'basketItems' => self::basket('4500')], 'collect-1'),
@@ -492,7 +495,7 @@ final class WalletClientTest extends TestCase
         }
     }
 
-    /** Lock: the routes the methods actually hit are exactly the route table — all 148 of them. */
+    /** Lock: the routes the methods actually hit are exactly the route table — all 151 of them. */
     public function testTheMethodsHitEveryRouteOfTheTable(): void
     {
         $hit = array_values(array_unique(array_column($this->runAll(), 'route')));
@@ -500,7 +503,7 @@ final class WalletClientTest extends TestCase
         sort($hit);
         sort($table);
 
-        $this->assertCount(148, $table);
+        $this->assertCount(151, $table);
         $this->assertSame($table, $hit);
     }
 
@@ -548,6 +551,8 @@ final class WalletClientTest extends TestCase
     {
         return [
             'unknown body field' => [static fn (WalletClient $w) => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'PERSONAL', 'phone' => '+905350000000', 'email' => 'a@example.com'], 'eu-1')],
+            'personal end user without phone' => [static fn (WalletClient $w) => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'PERSONAL', 'externalCustomerId' => 'cust-1'], 'eu-1')],
+            'business end user without phone or externalCustomerId' => [static fn (WalletClient $w) => $w->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'BUSINESS'], 'eu-1')],
             'businessAccountId on a payment request' => [static fn (WalletClient $w) => $w->payments->request(['amount' => '100', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'businessAccountId' => self::BUSINESS], 'pay-1')],
             'missing required field' => [static fn (WalletClient $w) => $w->transfers->initiateW2W(self::w2wQuote(['amount' => null]), 'w2w-1')],
             'empty required field' => [static fn (WalletClient $w) => $w->transfers->quoteW2W(self::w2wQuote(['endUserId' => '']))],
@@ -680,6 +685,27 @@ final class WalletClientTest extends TestCase
 
         $this->assertSame('w2w-order-1042', $http->calls[0]['headers']['Idempotency-Key']);
         $this->assertSame(str_repeat('k', 128), $http->calls[1]['headers']['Idempotency-Key']);
+    }
+
+    public function testABusinessEndUserWithoutPhoneCancelAndOperationLookupFilters(): void
+    {
+        [$wallet, $http] = $this->make();
+        $http->pushJson(201, self::envelope(['endUser' => ['id' => self::END_USER, 'phoneMasked' => null]]));
+        $http->pushJson(200, self::envelope(['operationId' => self::OPERATION, 'status' => 'FAILED', 'failureCode' => 'WALLET_TRANSFER_CANCELLED']));
+        $http->pushJson(200, self::envelope(['operations' => [], 'nextCursor' => null]));
+
+        $wallet->endUsers->create(['programId' => self::PROGRAM, 'accountType' => 'BUSINESS', 'externalCustomerId' => 'biz-1'], 'eu-biz-1');
+        $cancelled = $wallet->transfers->cancelW2W(self::OPERATION, ['endUserId' => self::END_USER]);
+        $wallet->operations->list(['createdFrom' => '2026-12-22T00:00:00Z', 'orderRefPrefix' => 'TABLE-12-', 'idempotencyKey' => 'ord-1']);
+
+        $this->assertSame(['programId' => self::PROGRAM, 'accountType' => 'BUSINESS', 'externalCustomerId' => 'biz-1'], self::bodyOf($http->calls[0]));
+        $this->assertSame('WALLET_TRANSFER_CANCELLED', $cancelled['failureCode']);
+        $this->assertStringEndsWith('/transfers/w2w/' . self::OPERATION . '/cancel', (string) $http->calls[1]['url']);
+        $this->assertArrayNotHasKey('Idempotency-Key', $http->calls[1]['headers']);
+        $this->assertSame(['endUserId' => self::END_USER], self::bodyOf($http->calls[1]));
+        $query = (string) parse_url((string) $http->calls[2]['url'], PHP_URL_QUERY);
+        parse_str($query, $sent);
+        $this->assertSame(['createdFrom' => '2026-12-22T00:00:00Z', 'orderRefPrefix' => 'TABLE-12-', 'idempotencyKey' => 'ord-1'], $sent);
     }
 
     // --- Two-step money movement ---------------------------------------------------------

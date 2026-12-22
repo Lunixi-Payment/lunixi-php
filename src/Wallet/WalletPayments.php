@@ -50,6 +50,25 @@ final class WalletPayments
     }
 
     /**
+     * Platform payment (`POST /wallet/payments/platform/buy`, key permission `wallet:payment:platform`):
+     * asks the buyer to pay any business wallet of the program, named by the business's own customer id.
+     * Same body as request() without cashierRef (400); same answer. Approve with approve()
+     * (`wallet:operation:intervene`); with this permission refund() works only on payments started here.
+     *
+     * @param array<string,mixed> $request amount, currency, paymentPurpose, basketItems,
+     *   businessExternalCustomerId (1-128, a business wallet in the buyer's program); optional
+     *   buyerExternalCustomerId, buyerWalletNo, buyerPhone, orderRef, otpDestination, otpChannel, locale,
+     *   orderDescription, couponCode, pointsToUse.
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function platformBuy(array $request, string $idempotencyKey): array
+    {
+        return Envelope::data($this->invoker->call('requestPlatformPayment', [], $request, $idempotencyKey));
+    }
+
+    /**
      * Coupon / points preview at payment: coupon discount, points used and their value, remaining amount and
      * the most points usable (`POST /wallet/payments/quote`). Reserves nothing; fees and tax are not part of it.
      *

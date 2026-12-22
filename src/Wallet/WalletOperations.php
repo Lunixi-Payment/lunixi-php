@@ -28,7 +28,10 @@ final class WalletOperations
      *
      * @param array<string,mixed> $filters endUserId, walletAccountId, status, operationType,
      *   destinationWalletAccountId, participantWalletAccountId (source OR destination
-     *   account, one cursor), limit, cursor.
+     *   account, one cursor), createdFrom (inclusive) / createdTo (exclusive) ISO 8601,
+     *   orderRefPrefix (case-sensitive, at most 128), idempotencyKey (the exact key of the request
+     *   that opened the operation; an empty list: none yet, the request may still be running),
+     *   limit, cursor.
      * @throws ConfigurationException
      * @throws ApiException
      */

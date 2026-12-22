@@ -99,8 +99,9 @@ final class WalletRoutes
             'method' => 'POST',
             'path' => '/api/v1/wallet/end-users',
             'idempotencyKey' => true,
-            'required' => ['programId', 'accountType', 'phone'],
-            'optional' => ['externalCustomerId', 'kycRef', 'kycLevelCache', 'displayName', 'corporateAccountId', 'defaultCurrency', 'customerContact', 'referralCode', 'deviceRef'],
+            // phone: required for PERSONAL; a BUSINESS end user without it needs externalCustomerId.
+            'required' => ['programId', 'accountType'],
+            'optional' => ['phone', 'externalCustomerId', 'kycRef', 'kycLevelCache', 'displayName', 'corporateAccountId', 'defaultCurrency', 'customerContact', 'referralCode', 'deviceRef'],
         ],
         // Merchant-vouched customer sessions (`wallet:customer-session:create`).
         // No channel, identity or tenant field: the code goes to the contact
@@ -312,6 +313,21 @@ final class WalletRoutes
             'required' => ['endUserId', 'operationId', 'integrityHash', 'nonce'],
             'optional' => ['otpCode', 'trustedActionToken'],
         ],
+        // Sends the code again: merchant-API transfers waiting for the code only; no key.
+        'resendW2WOtp' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/transfers/w2w/:operationId/otp/resend',
+            'idempotencyKey' => false,
+            'required' => ['endUserId'],
+            'optional' => ['otpDestination', 'locale'],
+        ],
+        // Cancels a merchant-API transfer that is not completed (FAILED, WALLET_TRANSFER_CANCELLED); no key.
+        'cancelW2W' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/transfers/w2w/:operationId/cancel',
+            'idempotencyKey' => false,
+            'required' => ['endUserId'],
+        ],
 
         // Transfers to an IBAN
         'quoteW2Iban' => [
@@ -369,7 +385,7 @@ final class WalletRoutes
             'method' => 'GET',
             'path' => '/api/v1/wallet/operations',
             'idempotencyKey' => false,
-            'query' => ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', 'participantWalletAccountId', 'limit', 'cursor'],
+            'query' => ['endUserId', 'walletAccountId', 'status', 'operationType', 'destinationWalletAccountId', 'participantWalletAccountId', 'createdFrom', 'createdTo', 'orderRefPrefix', 'idempotencyKey', 'limit', 'cursor'],
         ],
         'getOperation' => [
             'method' => 'GET',
@@ -419,6 +435,14 @@ final class WalletRoutes
             'idempotencyKey' => true,
             'required' => ['amount', 'currency', 'paymentPurpose', 'basketItems'],
             'optional' => ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
+        ],
+        // Platform payment (wallet:payment:platform): no cashierRef, no businessAccountId.
+        'requestPlatformPayment' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/payments/platform/buy',
+            'idempotencyKey' => true,
+            'required' => ['amount', 'currency', 'paymentPurpose', 'basketItems', 'businessExternalCustomerId'],
+            'optional' => ['buyerWalletNo', 'buyerPhone', 'buyerExternalCustomerId', 'orderRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
         ],
         // Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
         'quotePaymentDiscount' => [

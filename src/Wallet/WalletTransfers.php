@@ -77,6 +77,39 @@ final class WalletTransfers
     }
 
     /**
+     * Sends the code of a W2W transfer again (no Idempotency-Key). Only for a transfer started with the
+     * merchant API that is still waiting for the code. The channel and the destination stay as on the
+     * first send; refused before `resendAvailableAt` and after the most sends. The previous code stops
+     * working.
+     *
+     * @param array<string,mixed> $request endUserId; optional otpDestination (the first send's), locale.
+     * @return array<string,mixed> operationId, otpChannel, destinationMasked, expiresAt, resendAvailableAt
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function resendW2WOtp(string $operationId, array $request): array
+    {
+        return Envelope::data($this->invoker->call('resendW2WOtp', ['operationId' => $operationId], $request));
+    }
+
+    /**
+     * Cancels a W2W transfer (no Idempotency-Key). Only for a transfer started with the merchant API that is
+     * not completed (INITIALIZED, CHALLENGED); a completed or held one is refused
+     * (`WALLET_OPERATION_STATE_INVALID`). The transfer becomes FAILED (`failureCode`
+     * WALLET_TRANSFER_CANCELLED), the reserved limit is released and `wallet.transfer.failed` is sent; no
+     * money moves. A repeat returns the same answer.
+     *
+     * @param array<string,mixed> $request endUserId.
+     * @return array<string,mixed> operationId, status, failureCode
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function cancelW2W(string $operationId, array $request): array
+    {
+        return Envelope::data($this->invoker->call('cancelW2W', ['operationId' => $operationId], $request));
+    }
+
+    /**
      * @param array<string,mixed> $request endUserId, sourceWalletAccountId, beneficiaryName, iban, amount,
      *   currency; optional bankCode, paymentPurpose.
      * @return array<string,mixed>
