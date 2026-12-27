@@ -213,7 +213,9 @@ final class WalletEndUsers
     }
 
     /**
-     * Balances of every account of the end user, in minor-unit strings.
+     * Balances of every account of the end user, in minor-unit strings. Each row carries `rewardScopes`
+     * (amountMinor, categories, merchantIds, storeCodes, earliestExpiresAt): the part of
+     * `rewardSpendableMinor` spendable only there.
      *
      * @return array<string,mixed>
      * @throws ConfigurationException
@@ -273,5 +275,61 @@ final class WalletEndUsers
     public function createWallet(string $endUserId, array $request, string $idempotencyKey): array
     {
         return Envelope::data($this->invoker->call('createWallet', ['endUserId' => $endUserId], $request, $idempotencyKey));
+    }
+
+    /**
+     * Starts adding a funding card to the end user's wallet without a charge
+     * (`POST /wallet/end-users/:endUserId/funding-cards/setup`, key required). Send the customer to `url`
+     * (30 minutes, 3-D Secure). The result comes with `wallet.funding_card.added` /
+     * `wallet.funding_card.failed`, or read it with getFundingCardSetup(). A missing buyer or billing
+     * field is 400 `payment.order.field_required` (paths in `details.fields`).
+     *
+     * @param array<string,mixed> $request buyer, billingAddress; optional returnUrl (https, at most 2048, no
+     *   fragment), shippingAddress.
+     * @return array<string,mixed> setupId, endUserId, status, url, expiresAt, cardId, card, alreadySaved,
+     *   failureReason, createdAt, completedAt
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function startFundingCardSetup(string $endUserId, array $request, string $idempotencyKey): array
+    {
+        return Envelope::data($this->invoker->call('startFundingCardSetup', ['endUserId' => $endUserId], $request, $idempotencyKey));
+    }
+
+    /**
+     * A funding card setup: the start answer's shape; `url` only while PENDING ({@see WalletFundingCardSetupStatus}).
+     *
+     * @return array<string,mixed>
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function getFundingCardSetup(string $endUserId, string $setupId): array
+    {
+        return Envelope::data($this->invoker->call('getFundingCardSetup', ['endUserId' => $endUserId, 'setupId' => $setupId]));
+    }
+
+    /**
+     * The end user's saved funding cards, masked only.
+     *
+     * @return array<string,mixed> items (id, name, maskedNumber, lastFour, expireMonth, expireYear, brand,
+     *   bankName, createdAt), cardStorageEnabled
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function listFundingCards(string $endUserId): array
+    {
+        return Envelope::data($this->invoker->call('listFundingCards', ['endUserId' => $endUserId]));
+    }
+
+    /**
+     * Removes a saved funding card from the end user's wallet.
+     *
+     * @return array<string,mixed> deleted
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function deleteFundingCard(string $endUserId, string $cardId): array
+    {
+        return Envelope::data($this->invoker->call('deleteFundingCard', ['endUserId' => $endUserId, 'cardId' => $cardId]));
     }
 }

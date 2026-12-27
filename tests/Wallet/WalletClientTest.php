@@ -20,6 +20,14 @@ use Lunixi\Sdk\Wallet\WalletAccounts;
 use Lunixi\Sdk\Payment\BasketItem;
 use Lunixi\Sdk\Wallet\WalletAccountType;
 use Lunixi\Sdk\Wallet\WalletBasketErrorCode;
+use Lunixi\Sdk\Wallet\WalletCampaignApplyMode;
+use Lunixi\Sdk\Wallet\WalletCampaignCalculatorType;
+use Lunixi\Sdk\Wallet\WalletCouponRedemptionChannel;
+use Lunixi\Sdk\Wallet\WalletFundingCardFailureReason;
+use Lunixi\Sdk\Wallet\WalletFundingCardSetupStatus;
+use Lunixi\Sdk\Wallet\WalletPartnerCouponStatus;
+use Lunixi\Sdk\Wallet\WalletPriceQuoteErrorCode;
+use Lunixi\Sdk\Wallet\WalletTopupFormMethod;
 use Lunixi\Sdk\Wallet\WalletBasketItem;
 use Lunixi\Sdk\Wallet\WalletBasketUnit;
 use Lunixi\Sdk\Wallet\WalletBulkPayouts;
@@ -235,6 +243,10 @@ final class WalletClientTest extends TestCase
             'WalletEndUsers::updateKycLevel' => static fn () => $w->endUsers->updateKycLevel(self::END_USER, ['kycLevel' => WalletKycLevel::SUBSTANTIAL, 'sourceRef' => 'kyc-session-9'], 'eu-kyc-9'),
             'WalletEndUsers::getLimits' => static fn () => $w->endUsers->getLimits(self::END_USER, ['operationType' => 'W2W_TRANSFER', 'currency' => 'TRY']),
             'WalletEndUsers::createWallet' => static fn () => $w->endUsers->createWallet(self::END_USER, ['name' => 'Savings', 'currencies' => ['TRY']], 'eu-wallet-1'),
+            'WalletEndUsers::startFundingCardSetup' => static fn () => $w->endUsers->startFundingCardSetup(self::END_USER, ['buyer' => OrderDetailsFixture::BUYER, 'billingAddress' => OrderDetailsFixture::ADDRESS, 'returnUrl' => 'https://shop.example.com/cards/result'], 'fc-setup-1'),
+            'WalletEndUsers::getFundingCardSetup' => static fn () => $w->endUsers->getFundingCardSetup(self::END_USER, self::OPERATION),
+            'WalletEndUsers::listFundingCards' => static fn () => $w->endUsers->listFundingCards(self::END_USER),
+            'WalletEndUsers::deleteFundingCard' => static fn () => $w->endUsers->deleteFundingCard(self::END_USER, self::REWARD),
 
             'WalletAccounts::createAccount' => static fn () => $w->wallets->createAccount(self::WALLET, 'USD', 'acct-usd-1'),
             'WalletAccounts::lookup' => static fn () => $w->wallets->lookup(['programId' => self::PROGRAM, 'walletNo' => '5001234567']),
@@ -283,6 +295,7 @@ final class WalletClientTest extends TestCase
             'WalletPayments::platformBuy' => static fn () => $w->payments->platformBuy(['businessExternalCustomerId' => 'business-4821', 'buyerExternalCustomerId' => 'user-1093', 'amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'orderRef' => 'ORD-P1', 'basketItems' => self::basket('9900'), 'orderDescription' => '2 items'], 'pay-platform-ORD-P1'),
             'WalletPayments::approve' => static fn () => $w->payments->approve(self::OPERATION, ['buyerEndUserId' => self::END_USER, 'integrityHash' => 'ih_1', 'nonce' => 'n_1'], 'pay-ORD-1-approve'),
             'WalletPayments::quote' => static fn () => $w->payments->quote(['amount' => '9900', 'currency' => 'TRY', 'buyerWalletNo' => '5001234567', 'couponCode' => 'YAZ2027', 'pointsToUse' => '500']),
+            'WalletPayments::priceBasket' => static fn () => $w->payments->priceBasket(['amount' => '9900', 'currency' => 'TRY', 'buyerWalletNo' => '5001234567', 'basketItems' => self::basket('9900'), 'orderDescription' => '2 items']),
             'WalletPayments::collect' => static fn () => $w->payments->collect(['code' => '123456789012', 'amount' => '4500', 'currency' => 'TRY', 'basketItems' => self::basket('4500')], 'collect-1'),
             'WalletPayments::get' => static fn () => $w->payments->get(self::OPERATION),
             'WalletPayments::getCommission' => static fn () => $w->payments->getCommission(self::BUSINESS),
@@ -341,6 +354,9 @@ final class WalletClientTest extends TestCase
             'WalletReferrals::list' => static fn () => $w->referrals->list(),
             'WalletReferrals::get' => static fn () => $w->referrals->get(self::REWARD),
             'WalletCoupons::redeem' => static fn () => $w->coupons->redeem(['programId' => self::PROGRAM, 'endUserId' => self::END_USER], 'redeemCoupon-1'),
+            'WalletCoupons::claimCode' => static fn () => $w->coupons->claimCode(self::REWARD, ['programId' => self::PROGRAM, 'endUserId' => self::END_USER, 'requestRef' => 'claim-1', 'language' => 'tr']),
+            'WalletCoupons::verifyPartner' => static fn () => $w->coupons->verifyPartner(['programId' => self::PROGRAM, 'couponCode' => 'PARTNER2027']),
+            'WalletCoupons::redeemPartner' => static fn () => $w->coupons->redeemPartner(['programId' => self::PROGRAM, 'couponCode' => 'PARTNER2027', 'partnerReference' => 'pos-1'], 'partner-redeem-1'),
             'WalletCoupons::listForEndUser' => static fn () => $w->coupons->listForEndUser(self::END_USER, ['programId' => self::PROGRAM]),
             'WalletCoupons::createCode' => static fn () => $w->coupons->createCode(self::REWARD, ['code' => '123456']),
             'WalletCoupons::generateCodes' => static fn () => $w->coupons->generateCodes(self::REWARD, ['count' => 10], 'generateCouponCodes-1'),
@@ -495,7 +511,7 @@ final class WalletClientTest extends TestCase
         }
     }
 
-    /** Lock: the routes the methods actually hit are exactly the route table — all 151 of them. */
+    /** Lock: the routes the methods actually hit are exactly the route table — all 159 of them. */
     public function testTheMethodsHitEveryRouteOfTheTable(): void
     {
         $hit = array_values(array_unique(array_column($this->runAll(), 'route')));
@@ -503,7 +519,7 @@ final class WalletClientTest extends TestCase
         sort($hit);
         sort($table);
 
-        $this->assertCount(151, $table);
+        $this->assertCount(159, $table);
         $this->assertSame($table, $hit);
     }
 
@@ -1113,5 +1129,114 @@ final class WalletClientTest extends TestCase
         } catch (ApiException $e) {
             $this->assertSame(WalletBasketErrorCode::TOTAL_MISMATCH, $e->getErrorCode());
         }
+    }
+
+    public function testPriceBasketIsSentWithoutAKeyAndThePaymentsCarryTheQuote(): void
+    {
+        [$wallet, $http] = $this->make();
+        $http->pushJson(200, self::envelope(['quoteId' => 'q-1', 'payableAmount' => '8900']));
+        $http->pushJson(200, self::envelope(['operationId' => self::OPERATION]));
+        $http->pushJson(200, self::envelope(['operationId' => self::OPERATION]));
+
+        $quote = $wallet->payments->priceBasket(['paymentCode' => '123456789012', 'amount' => '9900', 'currency' => 'TRY', 'basketItems' => self::basket('9900')]);
+        $wallet->payments->request(['amount' => '9900', 'currency' => 'TRY', 'paymentPurpose' => 'ORDER', 'buyerWalletNo' => '5001234567', 'basketItems' => self::basket('9900'), 'priceQuoteId' => $quote['quoteId']], 'pq-1');
+        $wallet->payments->collect(['code' => '123456789012', 'amount' => '9900', 'currency' => 'TRY', 'basketItems' => self::basket('9900'), 'priceQuoteId' => 'q-1'], 'pq-2');
+
+        $this->assertSame('POST', $http->calls[0]['method']);
+        $this->assertStringEndsWith('/api/v1/wallet/baskets/price', (string) $http->calls[0]['url']);
+        $this->assertArrayNotHasKey('Idempotency-Key', $http->calls[0]['headers']);
+        $this->assertSame('q-1', self::bodyOf($http->calls[1])['priceQuoteId']);
+        $this->assertSame('q-1', self::bodyOf($http->calls[2])['priceQuoteId']);
+
+        foreach ([
+            static fn () => $wallet->payments->priceBasket(['amount' => '9900', 'currency' => 'TRY', 'basketItems' => self::basket('9900'), 'businessAccountId' => self::BUSINESS]),
+            static fn () => $wallet->payments->priceBasket(['amount' => '9900', 'currency' => 'TRY']),
+            static fn () => $wallet->payments->priceBasket(['amount' => '9901', 'currency' => 'TRY', 'basketItems' => self::basket('9900')]),
+        ] as $refused) {
+            try {
+                $refused();
+                $this->fail('expected a ConfigurationException');
+            } catch (ConfigurationException $e) {
+                $this->assertSame(3, $http->callCount());
+            }
+        }
+    }
+
+    public function testFundingCardsAreSetUpReadListedAndDeleted(): void
+    {
+        [$wallet, $http] = $this->make();
+        for ($i = 0; $i < 4; $i++) {
+            $http->pushJson(200, self::envelope(['setupId' => self::OPERATION]));
+        }
+
+        $wallet->endUsers->startFundingCardSetup(self::END_USER, ['buyer' => OrderDetailsFixture::BUYER, 'billingAddress' => OrderDetailsFixture::ADDRESS], 'fc-setup-1');
+        $wallet->endUsers->getFundingCardSetup(self::END_USER, self::OPERATION);
+        $wallet->endUsers->listFundingCards(self::END_USER);
+        $wallet->endUsers->deleteFundingCard(self::END_USER, self::REWARD);
+
+        [$start, $get, $list, $delete] = $http->calls;
+        $this->assertStringEndsWith('/end-users/' . self::END_USER . '/funding-cards/setup', (string) $start['url']);
+        $this->assertSame('fc-setup-1', $start['headers']['Idempotency-Key']);
+        $this->assertStringEndsWith('/funding-cards/setups/' . self::OPERATION, (string) $get['url']);
+        $this->assertSame('GET', $list['method']);
+        $this->assertStringEndsWith('/funding-cards', (string) $list['url']);
+        $this->assertSame('DELETE', $delete['method']);
+        $this->assertStringEndsWith('/funding-cards/' . self::REWARD, (string) $delete['url']);
+
+        $this->expectException(ConfigurationException::class);
+        $wallet->endUsers->startFundingCardSetup(self::END_USER, ['returnUrl' => 'https://shop.example.com/r'], 'fc-setup-2');
+    }
+
+    public function testCouponCodesAreClaimedAndPartnerCodesVerifiedAndRedeemed(): void
+    {
+        [$wallet, $http] = $this->make();
+        for ($i = 0; $i < 4; $i++) {
+            $http->pushJson(200, self::envelope(['coupon' => null]));
+        }
+
+        $wallet->coupons->claimCode(self::REWARD, ['programId' => self::PROGRAM, 'endUserId' => self::END_USER, 'requestRef' => 'claim-1']);
+        $wallet->coupons->verifyPartner(['programId' => self::PROGRAM, 'couponCode' => 'PARTNER2027']);
+        $wallet->coupons->redeemPartner(['programId' => self::PROGRAM, 'couponCode' => 'PARTNER2027', 'partnerReference' => 'pos-1'], 'partner-redeem-1');
+        $wallet->coupons->listRedemptions(['channel' => 'PARTNER']);
+
+        [$claim, $verify, $redeem, $list] = $http->calls;
+        $this->assertStringEndsWith('/campaigns/' . self::REWARD . '/claim-code', (string) $claim['url']);
+        $this->assertArrayNotHasKey('Idempotency-Key', $claim['headers']);
+        $this->assertStringEndsWith('/coupons/partner/verify', (string) $verify['url']);
+        $this->assertArrayNotHasKey('Idempotency-Key', $verify['headers']);
+        $this->assertStringEndsWith('/coupons/partner/redeem', (string) $redeem['url']);
+        $this->assertSame('partner-redeem-1', $redeem['headers']['Idempotency-Key']);
+        $this->assertSame(['programId' => self::PROGRAM, 'couponCode' => 'PARTNER2027', 'partnerReference' => 'pos-1'], self::bodyOf($redeem));
+        $this->assertStringContainsString('channel=PARTNER', (string) $list['url']);
+    }
+
+    public function testTopupFormMethodsAndTheNewCampaignFieldsAreSentAsGiven(): void
+    {
+        [$wallet, $http] = $this->make();
+        for ($i = 0; $i < 3; $i++) {
+            $http->pushJson(200, self::envelope(['id' => self::REWARD]));
+        }
+
+        $wallet->topups->startCard(['creditWalletAccountId' => self::ACCOUNT, 'amount' => '25000', 'currency' => 'TRY', 'buyer' => OrderDetailsFixture::BUYER, 'billingAddress' => OrderDetailsFixture::ADDRESS, 'paymentMethods' => [WalletTopupFormMethod::CARD, WalletTopupFormMethod::BANK_TRANSFER]], 'tc-1');
+        $wallet->campaigns->create(['programId' => self::PROGRAM, 'name' => 'Till', 'asset' => 'TRY', 'calculatorType' => WalletCampaignCalculatorType::NTH_ITEM_DISCOUNT, 'calculatorParams' => ['nth' => 2, 'bps' => 5000], 'applyMode' => WalletCampaignApplyMode::INSTANT, 'redemptionChannel' => WalletCouponRedemptionChannel::WALLET]);
+        $wallet->campaigns->createFromTemplate(['templateKey' => 'BUNDLE', 'programId' => self::PROGRAM, 'name' => 'Bundle', 'asset' => 'TRY', 'rewardQuantity' => '0', 'basketMatch' => ['minQuantity' => '2'], 'rewardBasketMatch' => ['anyOf' => ['sku' => 'B-1']]]);
+
+        $this->assertSame(['CARD', 'BANK_TRANSFER'], self::bodyOf($http->calls[0])['paymentMethods']);
+        $this->assertSame('INSTANT', self::bodyOf($http->calls[1])['applyMode']);
+        $this->assertSame('nth_item_discount', self::bodyOf($http->calls[1])['calculatorType']);
+        $this->assertSame(['anyOf' => ['sku' => 'B-1']], self::bodyOf($http->calls[2])['rewardBasketMatch']);
+    }
+
+    public function testInstantDiscountFundingCardAndPartnerValuesFollowTheGateway(): void
+    {
+        $this->assertSame('WALLET_PRICE_QUOTE_MISMATCH', WalletPriceQuoteErrorCode::MISMATCH);
+        $this->assertSame('WALLET_PRICE_QUOTE_EXPIRED', WalletPriceQuoteErrorCode::EXPIRED);
+        $this->assertSame('bundle', WalletCampaignCalculatorType::BUNDLE);
+        $this->assertSame('fixed_price', WalletCampaignCalculatorType::FIXED_PRICE);
+        $this->assertSame('PARTNER', WalletCouponRedemptionChannel::PARTNER);
+        $this->assertSame('NOT_CLAIMED', WalletPartnerCouponStatus::NOT_CLAIMED);
+        $this->assertSame('PENDING', WalletFundingCardSetupStatus::PENDING);
+        $this->assertSame('CARD_STORAGE_DISABLED', WalletFundingCardFailureReason::CARD_STORAGE_DISABLED);
+        $this->assertSame('SHOPPING_LOAN', WalletTopupFormMethod::SHOPPING_LOAN);
     }
 }

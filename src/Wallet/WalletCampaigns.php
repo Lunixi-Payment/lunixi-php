@@ -38,7 +38,9 @@ final class WalletCampaigns
      *
      * @param array<string,mixed> $request templateKey, programId, name, asset, rewardQuantity; optional
      *   eventTypeCode, minAmountMinor, rewardType, rewardOptions, payerType, payerAccountRef, totalBudgetMinor,
-     *   startsAt, endsAt, displayMetadata, refereeRewardQuantity, bonusQuantity, tierEveryN
+     *   startsAt, endsAt, displayMetadata, refereeRewardQuantity, bonusQuantity, tierEveryN, basketMatch,
+     *   rewardBasketMatch (basket templates NTH_ITEM_DISCOUNT / FIXED_PRICE / BUNDLE; rewardQuantity "0" = free
+     *   BUNDLE reward product)
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
@@ -68,7 +70,9 @@ final class WalletCampaigns
      *   minTransactionAmountMinor, totalBudgetMinor, perUserCapMinor, displayMetadata, ruleSet, calculatorType,
      *   calculatorParams, kind, rewardForm, rewardTransferable, rewardExpiryDays, rewardConfig, rewardLimits,
      *   reviewTimeoutHours, reviewTimeoutAction, budgetAlertPercent, paidRewardOnReversal, rewardType, rewardOptions,
-     *   variants
+     *   variants, ownerMerchantId, rewardSpendScope (categories, merchants, storeCodes), applyMode
+     *   ({@see WalletCampaignApplyMode}), redemptionChannel ({@see WalletCouponRedemptionChannel}, COUPON only),
+     *   partnerName (required with PARTNER); calculatorType: {@see WalletCampaignCalculatorType}
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
@@ -106,7 +110,8 @@ final class WalletCampaigns
     /**
      * Adds a DRAFT version to a campaign (`POST /wallet/campaigns/:campaignId/versions`).
      *
-     * @param array<string,mixed> $request optional ruleSet, calculatorType, calculatorParams, rewardConfig
+     * @param array<string,mixed> $request optional ruleSet, calculatorType, calculatorParams, rewardConfig,
+     *   rewardSpendScope, applyMode
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException
@@ -119,7 +124,8 @@ final class WalletCampaigns
     /**
      * Changes a DRAFT version (`PATCH /wallet/campaign-versions/:versionId`).
      *
-     * @param array<string,mixed> $request optional ruleSet, calculatorType, calculatorParams, rewardConfig
+     * @param array<string,mixed> $request optional ruleSet, calculatorType, calculatorParams, rewardConfig,
+     *   rewardSpendScope, applyMode
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException

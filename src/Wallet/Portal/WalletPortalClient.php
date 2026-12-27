@@ -436,7 +436,21 @@ final class WalletPortalClient
     }
 
     /**
-     * @param array<string,mixed> $request payload, sourceWalletAccountId; amount (dynamic QR), description, locale.
+     * Instant discount quote for a business dynamic QR before paying it (no key): quoteId (null when no
+     * campaign applies; 2 minutes, single use), currency, amount, discountTotal, payableAmount, expiresAt,
+     * discounts. Pass quoteId to payQr() as priceQuoteId. A static QR is refused.
+     *
+     * @param array<string,mixed> $request payload, sourceWalletAccountId.
+     * @return array<string,mixed>
+     */
+    public function priceQrPay(array $request): array
+    {
+        return $this->data('priceQrPay', [], $request);
+    }
+
+    /**
+     * @param array<string,mixed> $request payload, sourceWalletAccountId; amount (dynamic QR), description, locale,
+     *   priceQuoteId (from priceQrPay()).
      * @return array<string,mixed>
      */
     public function payQr(array $request, string $idempotencyKey): array

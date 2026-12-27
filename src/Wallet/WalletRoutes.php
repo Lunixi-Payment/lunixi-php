@@ -211,6 +211,30 @@ final class WalletRoutes
             'idempotencyKey' => true,
             'optional' => ['name', 'currencies'],
         ],
+        // Funding cards: a card added without a charge (hosted card page, 3-D Secure); buyer and
+        // billing address as for a card top-up. Result: wallet.funding_card.added / .failed.
+        'startFundingCardSetup' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/end-users/:endUserId/funding-cards/setup',
+            'idempotencyKey' => true,
+            'required' => ['buyer', 'billingAddress'],
+            'optional' => ['returnUrl', 'shippingAddress'],
+        ],
+        'getFundingCardSetup' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/end-users/:endUserId/funding-cards/setups/:setupId',
+            'idempotencyKey' => false,
+        ],
+        'listFundingCards' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/end-users/:endUserId/funding-cards',
+            'idempotencyKey' => false,
+        ],
+        'deleteFundingCard' => [
+            'method' => 'DELETE',
+            'path' => '/api/v1/wallet/end-users/:endUserId/funding-cards/:cardId',
+            'idempotencyKey' => false,
+        ],
 
         // Wallets and accounts
         'createWalletAccount' => [
@@ -406,7 +430,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/topups/card',
             'idempotencyKey' => true,
             'required' => ['creditWalletAccountId', 'amount', 'currency', 'buyer', 'billingAddress'],
-            'optional' => ['fundingMerchantId', 'savedCardUserKey', 'savedCardToken', 'savedConsumerToken', 'savedPublicCardStorageToken', 'returnUrl', 'shippingAddress'],
+            'optional' => ['fundingMerchantId', 'savedCardUserKey', 'savedCardToken', 'savedConsumerToken', 'savedPublicCardStorageToken', 'returnUrl', 'shippingAddress', 'paymentMethods'],
         ],
         'getTopup' => [
             'method' => 'GET',
@@ -434,7 +458,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/payments/buy',
             'idempotencyKey' => true,
             'required' => ['amount', 'currency', 'paymentPurpose', 'basketItems'],
-            'optional' => ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
+            'optional' => ['buyerWalletNo', 'buyerPhone', 'orderRef', 'cashierRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse', 'priceQuoteId'],
         ],
         // Platform payment (wallet:payment:platform): no cashierRef, no businessAccountId.
         'requestPlatformPayment' => [
@@ -442,7 +466,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/payments/platform/buy',
             'idempotencyKey' => true,
             'required' => ['amount', 'currency', 'paymentPurpose', 'basketItems', 'businessExternalCustomerId'],
-            'optional' => ['buyerWalletNo', 'buyerPhone', 'buyerExternalCustomerId', 'orderRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse'],
+            'optional' => ['buyerWalletNo', 'buyerPhone', 'buyerExternalCustomerId', 'orderRef', 'otpDestination', 'otpChannel', 'locale', 'orderDescription', 'couponCode', 'pointsToUse', 'priceQuoteId'],
         ],
         // Coupon / points preview at payment: reserves nothing; fees and tax are not part of it.
         'quotePaymentDiscount' => [
@@ -451,6 +475,15 @@ final class WalletRoutes
             'idempotencyKey' => false,
             'required' => ['amount', 'currency'],
             'optional' => ['buyerWalletNo', 'buyerPhone', 'couponCode', 'pointsToUse'],
+        ],
+        // Instant discount at the till: quoteId (2 minutes, single use) for the payment's priceQuoteId.
+        // No businessAccountId (400); a paymentCode is only read, not used up.
+        'priceBasket' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/baskets/price',
+            'idempotencyKey' => false,
+            'required' => ['amount', 'currency', 'basketItems'],
+            'optional' => ['buyerWalletNo', 'buyerPhone', 'paymentCode', 'orderDescription'],
         ],
         'approvePayment' => [
             'method' => 'POST',
@@ -466,7 +499,7 @@ final class WalletRoutes
             'required' => ['code', 'amount', 'currency', 'basketItems'],
             // No pointsToUse: the customer attaches points to the payment code in the app
             // (400 WALLET_POINTS_NOT_ACCEPTED).
-            'optional' => ['orderRef', 'paymentPurpose', 'locale', 'orderDescription', 'couponCode'],
+            'optional' => ['orderRef', 'paymentPurpose', 'locale', 'orderDescription', 'couponCode', 'priceQuoteId'],
         ],
         'getPayment' => [
             'method' => 'GET',
@@ -800,6 +833,14 @@ final class WalletRoutes
             'required' => ['programId', 'endUserId'],
             'optional' => ['couponCode', 'qrPayload', 'channel', 'requestRef'],
         ],
+        // "Get code" (wallet:reward:event): the same requestRef returns the same code.
+        'claimCouponCode' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/campaigns/:campaignId/claim-code',
+            'idempotencyKey' => false,
+            'required' => ['programId', 'endUserId'],
+            'optional' => ['requestRef', 'language'],
+        ],
         'listEndUserCoupons' => [
             'method' => 'GET',
             'path' => '/api/v1/wallet/end-users/:endUserId/coupons',
@@ -842,7 +883,21 @@ final class WalletRoutes
             'method' => 'GET',
             'path' => '/api/v1/wallet/coupon-redemptions',
             'idempotencyKey' => false,
-            'query' => ['campaignId', 'endUserId', 'status', 'limit'],
+            'query' => ['campaignId', 'endUserId', 'status', 'limit', 'channel'],
+        ],
+        // Partner codes: the partner's key (wallet:coupon:partner) sees only that partner's codes.
+        'verifyPartnerCoupon' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/coupons/partner/verify',
+            'idempotencyKey' => false,
+            'required' => ['programId', 'couponCode'],
+        ],
+        'redeemPartnerCoupon' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/coupons/partner/redeem',
+            'idempotencyKey' => true,
+            'required' => ['programId', 'couponCode'],
+            'optional' => ['partnerReference'],
         ],
         // Quests.
         'listEndUserQuests' => [
@@ -889,7 +944,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/campaign-templates/campaigns',
             'idempotencyKey' => false,
             'required' => ['templateKey', 'programId', 'name', 'asset', 'rewardQuantity'],
-            'optional' => ['eventTypeCode', 'minAmountMinor', 'rewardType', 'rewardOptions', 'payerType', 'payerAccountRef', 'totalBudgetMinor', 'startsAt', 'endsAt', 'displayMetadata', 'refereeRewardQuantity', 'bonusQuantity', 'tierEveryN'],
+            'optional' => ['eventTypeCode', 'minAmountMinor', 'rewardType', 'rewardOptions', 'payerType', 'payerAccountRef', 'totalBudgetMinor', 'startsAt', 'endsAt', 'displayMetadata', 'refereeRewardQuantity', 'bonusQuantity', 'tierEveryN', 'basketMatch', 'rewardBasketMatch'],
         ],
         'listCampaigns' => [
             'method' => 'GET',
@@ -902,7 +957,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/campaigns',
             'idempotencyKey' => false,
             'required' => ['programId', 'name', 'asset'],
-            'optional' => ['payerType', 'payerAccountRef', 'accrualTiming', 'accrualDelayDays', 'startsAt', 'endsAt', 'stackable', 'priority', 'exclusiveGroup', 'perOperationCapMinor', 'minTransactionAmountMinor', 'totalBudgetMinor', 'perUserCapMinor', 'displayMetadata', 'ruleSet', 'calculatorType', 'calculatorParams', 'kind', 'rewardForm', 'rewardTransferable', 'rewardExpiryDays', 'rewardConfig', 'rewardLimits', 'reviewTimeoutHours', 'reviewTimeoutAction', 'budgetAlertPercent', 'paidRewardOnReversal', 'rewardType', 'rewardOptions', 'variants', 'ownerMerchantId'],
+            'optional' => ['payerType', 'payerAccountRef', 'accrualTiming', 'accrualDelayDays', 'startsAt', 'endsAt', 'stackable', 'priority', 'exclusiveGroup', 'perOperationCapMinor', 'minTransactionAmountMinor', 'totalBudgetMinor', 'perUserCapMinor', 'displayMetadata', 'ruleSet', 'calculatorType', 'calculatorParams', 'kind', 'rewardForm', 'rewardTransferable', 'rewardExpiryDays', 'rewardConfig', 'rewardLimits', 'reviewTimeoutHours', 'reviewTimeoutAction', 'budgetAlertPercent', 'paidRewardOnReversal', 'rewardType', 'rewardOptions', 'variants', 'ownerMerchantId', 'rewardSpendScope', 'applyMode', 'redemptionChannel', 'partnerName'],
         ],
         'getCampaign' => [
             'method' => 'GET',
@@ -919,13 +974,13 @@ final class WalletRoutes
             'method' => 'POST',
             'path' => '/api/v1/wallet/campaigns/:campaignId/versions',
             'idempotencyKey' => false,
-            'optional' => ['ruleSet', 'calculatorType', 'calculatorParams', 'rewardConfig'],
+            'optional' => ['ruleSet', 'calculatorType', 'calculatorParams', 'rewardConfig', 'rewardSpendScope', 'applyMode'],
         ],
         'updateCampaignVersion' => [
             'method' => 'PATCH',
             'path' => '/api/v1/wallet/campaign-versions/:versionId',
             'idempotencyKey' => false,
-            'optional' => ['ruleSet', 'calculatorType', 'calculatorParams', 'rewardConfig'],
+            'optional' => ['ruleSet', 'calculatorType', 'calculatorParams', 'rewardConfig', 'rewardSpendScope', 'applyMode'],
         ],
         'submitCampaignVersion' => [
             'method' => 'POST',

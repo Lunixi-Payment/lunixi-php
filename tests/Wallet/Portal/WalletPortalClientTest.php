@@ -176,6 +176,24 @@ final class WalletPortalClientTest extends TestCase
         $this->assertSame('tat_1', $verified['trustedActionToken']);
     }
 
+    public function testADynamicQrIsPricedWithoutAKeyAndPaidWithTheQuote(): void
+    {
+        $account = '10000000-0000-4000-8000-000000000004';
+        $this->kit->http->pushJson(200, PortalTestKit::ok(['quoteId' => 'q-1', 'payableAmount' => '4490']));
+        $this->kit->http->pushJson(200, PortalTestKit::ok(['operationId' => self::OPERATION]));
+
+        $quote = $this->portal->priceQrPay(['payload' => 'LNX1|MERCHANT_DYNAMIC|TRY|sig', 'sourceWalletAccountId' => $account]);
+        $this->portal->payQr(['payload' => 'LNX1|MERCHANT_DYNAMIC|TRY|sig', 'sourceWalletAccountId' => $account, 'priceQuoteId' => $quote['quoteId']], 'qr-pay-2');
+
+        [$price, $pay] = $this->kit->http->calls;
+        $this->assertSame('POST', $price['method']);
+        $this->assertStringEndsWith('/api/portal/v1/wallet/me/qr/pay/price', $price['url']);
+        $this->assertArrayNotHasKey('Idempotency-Key', $price['headers']);
+        $this->assertSame(['payload' => 'LNX1|MERCHANT_DYNAMIC|TRY|sig', 'sourceWalletAccountId' => $account], json_decode((string) $price['body'], true));
+        $this->assertSame('q-1', json_decode((string) $pay['body'], true)['priceQuoteId']);
+        $this->assertSame('qr-pay-2', $pay['headers']['Idempotency-Key']);
+    }
+
     public function testPhoneVerificationStartsAndCompletes(): void
     {
         $this->kit->http->pushJson(200, PortalTestKit::ok(['phoneVerified' => false, 'challengeId' => self::CHALLENGE, 'deliveryChannel' => 'SMS']));

@@ -27,7 +27,8 @@ final class WalletTopups
      * completes (`wallet.topup.completed`).
      *
      * @param array<string,mixed> $request creditWalletAccountId, amount, currency; optional fundingMerchantId,
-     *   savedCardUserKey, savedCardToken, savedConsumerToken, savedPublicCardStorageToken, returnUrl.
+     *   savedCardUserKey, savedCardToken, savedConsumerToken, savedPublicCardStorageToken, returnUrl,
+     *   paymentMethods ({@see WalletTopupFormMethod}; only narrows the program's top-up form, 400 otherwise).
      * @return array<string,mixed>
      * @throws ConfigurationException
      * @throws ApiException

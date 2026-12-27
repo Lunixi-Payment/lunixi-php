@@ -84,6 +84,24 @@ final class WalletPayments
     }
 
     /**
+     * Instant discount at the till, before payment (`POST /wallet/baskets/price`, no key). The basket is
+     * checked as for request(). `quoteId` is null when no INSTANT campaign applies; otherwise send it as
+     * `priceQuoteId` on request(), platformBuy() or collect() within 2 minutes with the same customer,
+     * terminal, basket and amount (single use; refusals: {@see WalletPriceQuoteErrorCode}).
+     *
+     * @param array<string,mixed> $request amount, currency, basketItems; the customer as buyerWalletNo,
+     *   buyerPhone or paymentCode (only read, not used up); optional orderDescription.
+     * @return array<string,mixed> quoteId, currency, amount, discountTotal, payableAmount, expiresAt,
+     *   discounts (campaignId, amount, lines: lineNo, amount)
+     * @throws ConfigurationException
+     * @throws ApiException
+     */
+    public function priceBasket(array $request): array
+    {
+        return Envelope::data($this->invoker->call('priceBasket', [], $request));
+    }
+
+    /**
      * @param array<string,mixed> $request buyerEndUserId, integrityHash, nonce; optional otpCode, trustedActionToken.
      * @return array<string,mixed>
      * @throws ConfigurationException
@@ -133,7 +151,10 @@ final class WalletPayments
      * the remaining amount is refunded; items ([lineNo, amount?, quantity?])
      * names the returned basket lines. The payment becomes REVERSED with the
      * last refund. The key is the refund's identity: retry a timeout or 5xx
-     * with the same key; a new key is a new refund.
+     * with the same key; a new key is a new refund. refundedAmount includes the coupon / points discount;
+     * what goes back to the customer is customerRefundAmount (customerCashAmount to the main balance,
+     * customerRewardAmount to the reward balance), the discount's payer gets discountRefundAmount;
+     * totalCustomerRefunded sums every refund. They are null on an old refund that cannot be proven.
      *
      * @param array<string,mixed> $request optional amount, items, reason; checks currency, orderRef.
      * @return array<string,mixed>

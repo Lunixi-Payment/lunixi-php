@@ -145,6 +145,11 @@ final class WalletPortalRoutes
         ],
         'getPayment' => ['method' => 'GET', 'path' => '/me/payments/:paymentId', 'idempotencyKey' => false],
         'parseQr' => ['method' => 'POST', 'path' => '/me/qr/parse', 'idempotencyKey' => false, 'required' => ['payload']],
+        // Instant discount quote for a business dynamic QR (static QR refused): quoteId → payQr priceQuoteId.
+        'priceQrPay' => [
+            'method' => 'POST', 'path' => '/me/qr/pay/price', 'idempotencyKey' => false,
+            'required' => ['payload', 'sourceWalletAccountId'],
+        ],
         'payQr' => [
             'method' => 'POST', 'path' => '/me/qr/pay', 'idempotencyKey' => true,
             'required' => ['payload', 'sourceWalletAccountId'],
