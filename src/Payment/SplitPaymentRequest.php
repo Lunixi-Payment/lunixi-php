@@ -45,7 +45,7 @@ final class SplitPaymentRequest
     /** Fields of one leg (gateway SplitPaymentLegDto). */
     public const LEG_FIELDS = [
         'paymentMethod', 'cardToken', 'card', 'cardRewardSelection', 'amount', 'force3D', 'installment', 'installmentQuoteToken',
-        'routing', 'mobileBilling', 'wallet', 'promissoryNote',
+        'methodFeeQuoteToken', 'routing', 'mobileBilling', 'wallet', 'promissoryNote',
     ];
 
     public const MIN_LEGS = 1;
@@ -213,12 +213,13 @@ final class SplitPaymentRequest
      * Faturana Yansıt `['gsmNumber' => '+905321234567']`), as in
      * DirectMethodPaymentRequest::withMethodFields(). `$routing` pins the leg
      * to one of the provider's connections; a `providerCode` in it must equal
-     * `$providerCode`.
+     * `$providerCode`. `$methodFeeQuoteToken` is the quote token of the method's
+     * `pricing` listed with this leg's amount; required when it has `pricing`.
      *
      * @param array<string,mixed> $fields
      * @param mixed $amount Canonical money string; other types are rejected before coercion.
      */
-    public function addMethodLeg(string $paymentMethod, string $providerCode, $amount, array $fields = [], ?RoutingPin $routing = null): self
+    public function addMethodLeg(string $paymentMethod, string $providerCode, $amount, array $fields = [], ?RoutingPin $routing = null, ?string $methodFeeQuoteToken = null): self
     {
         $path = sprintf('legs[%d]', count($this->legs));
         $code = PaymentMethod::normalize($paymentMethod);
@@ -254,6 +255,9 @@ final class SplitPaymentRequest
             'amount' => self::requireAmount($amount, $path),
             $blockName => ['providerCode' => $providerCode] + $block,
         ];
+        if ($methodFeeQuoteToken !== null) {
+            $leg['methodFeeQuoteToken'] = DirectMethodPaymentRequest::requireMethodFeeQuoteToken($methodFeeQuoteToken, $path . '.methodFeeQuoteToken');
+        }
         if ($routing !== null) {
             $leg['routing'] = $routing->toArray();
             RoutingPin::assertBodyField($leg, $path . '.routing', $code, $providerCode);

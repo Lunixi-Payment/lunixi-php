@@ -59,6 +59,9 @@ final class PaymentMethod
      */
     public const SHOPPING_LOAN_MAX_BASKET_ITEMS = 100;
 
+    /** Longest `methodFeeQuoteToken` the gateway accepts. */
+    public const METHOD_FEE_QUOTE_TOKEN_MAX_LENGTH = 2048;
+
     /** Fields that belong to a card payment only (`paymentMethod: CARD`). */
     public const CARD_ONLY_FIELDS = ['card', 'installment', 'installmentQuoteToken', 'force3D', 'cardRewardSelection'];
 
@@ -67,7 +70,7 @@ final class PaymentMethod
         'paymentMethod', 'amount', 'currency', 'orderId', 'paymentChannel',
         'paymentGroup', 'callbackUrl', 'locale', 'description', 'customerId', 'preauth',
         'buyer', 'shippingAddress', 'billingAddress', 'basketItems', 'card', 'installment',
-        'installmentQuoteToken', 'force3D', 'cardRewardSelection', 'routing', 'metadata', 'mobileBilling', 'wallet',
+        'installmentQuoteToken', 'force3D', 'cardRewardSelection', 'methodFeeQuoteToken', 'routing', 'metadata', 'mobileBilling', 'wallet',
         'promissoryNote', 'mealCard', 'openBanking', 'shoppingLoan', 'bankTransfer',
     ];
 

@@ -815,4 +815,30 @@ final class PaymentMethodsTest extends TestCase
             $this->assertFalse(method_exists(PaymentClient::class, $method), $method);
         }
     }
+
+    // --- buyer fee of a non-card method (pricing / methodFeeQuoteToken) ----------------
+
+    public function testListPaymentMethodsWithAnAmountReturnsThePricing(): void
+    {
+        [$api, $http] = $this->api();
+        $http->pushJson(200, ['status' => 'success', 'code' => 'SUCCESS', 'data' => ['methods' => [[
+            'paymentMethod' => 'MOBILE_BILLING',
+            'pricing' => ['mode' => 'ON_TOP', 'baseAmount' => '100000', 'feeAmount' => '11112', 'taxAmount' => '0', 'chargeAmount' => '111112', 'quoteToken' => 'quote-1'],
+        ], ['paymentMethod' => 'WALLET']]]]);
+
+        $methods = (new PaymentClient($api))->listPaymentMethods(null, '100000', 'TRY')->methods();
+
+        $this->assertStringEndsWith('/payments/methods?amount=100000&currency=TRY', $http->lastCall()['url']);
+        $this->assertSame('111112', $methods[0]->pricing()['chargeAmount'] ?? null);
+        $this->assertNull($methods[1]->pricing());
+        $this->expectException(ConfigurationException::class);
+        (new PaymentClient($api))->listPaymentMethods(null, '100000');
+    }
+
+    public function testTheFeeQuoteTokenIsNeverSentWithACard(): void
+    {
+        $this->assertSame('quote-1', $this->mobileBilling()->withMethodFeeQuoteToken('quote-1')->toArray()['methodFeeQuoteToken']);
+        $this->expectException(ConfigurationException::class);
+        $this->mobileBilling()->withCard($this->card())->withMethodFeeQuoteToken('quote-1')->toArray();
+    }
 }

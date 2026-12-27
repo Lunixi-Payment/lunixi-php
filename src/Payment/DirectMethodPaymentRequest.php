@@ -172,7 +172,33 @@ final class DirectMethodPaymentRequest
         return $this;
     }
 
-    /** Card only. `true` charges with 3D Secure: the response carries a REDIRECT action. */
+    /**
+     * Any method other than card. The method's `pricing` quote token
+     * (PaymentMethodInfo::pricing()) from listPaymentMethods() with this amount
+     * and currency; required when the method has `pricing`. `amount` stays the
+     * sale amount and the buyer pays `chargeAmount`. A missing, expired or
+     * outdated quote is a 409 `payment.method_fee.*` with the current price in
+     * `details.pricing`.
+     */
+    public function withMethodFeeQuoteToken(string $quoteToken): self
+    {
+        $this->data['methodFeeQuoteToken'] = self::requireMethodFeeQuoteToken($quoteToken, 'methodFeeQuoteToken');
+        return $this;
+    }
+
+    /** @internal */
+    public static function requireMethodFeeQuoteToken(string $quoteToken, string $path): string
+    {
+        if (trim($quoteToken) === '' || strlen($quoteToken) > PaymentMethod::METHOD_FEE_QUOTE_TOKEN_MAX_LENGTH) {
+            throw new ConfigurationException(sprintf(
+                '%s must be a non-empty string of at most %d characters.',
+                $path,
+                PaymentMethod::METHOD_FEE_QUOTE_TOKEN_MAX_LENGTH
+            ));
+        }
+        return $quoteToken;
+    }
+
     /** Attach the exact reward amount approved by the buyer. @param mixed $amountMinor */
     public function withCardRewardSelection(string $selectionId, $amountMinor): self
     {
@@ -180,6 +206,7 @@ final class DirectMethodPaymentRequest
         return $this;
     }
 
+    /** Card only. `true` charges with 3D Secure: the response carries a REDIRECT action. */
     public function withForce3D(bool $force3D): self
     {
         $this->data['force3D'] = $force3D;
@@ -301,6 +328,8 @@ final class DirectMethodPaymentRequest
                     throw new ConfigurationException(sprintf('%s can only be sent with a card payment (withCard).', $field));
                 }
             }
+        } elseif (array_key_exists('methodFeeQuoteToken', $this->data)) {
+            throw new ConfigurationException('methodFeeQuoteToken cannot be sent with a card payment.');
         }
 
         $block = $this->block;

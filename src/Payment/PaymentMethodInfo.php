@@ -95,6 +95,19 @@ final class PaymentMethodInfo
         return is_array($this->data['currencies'] ?? null) ? array_values(array_map('strval', $this->data['currencies'])) : [];
     }
 
+    /**
+     * Price of a method whose fee is passed on to the buyer: mode (`ON_TOP`),
+     * baseAmount, feeAmount, taxAmount, chargeAmount, currency, quoteId,
+     * quoteToken, expiresAt. Null when the methods were listed without an amount
+     * or the buyer pays the sale amount.
+     *
+     * @return array<string,string>|null
+     */
+    public function pricing(): ?array
+    {
+        return is_array($this->data['pricing'] ?? null) ? array_map('strval', $this->data['pricing']) : null;
+    }
+
     public function minAmount(): ?string
     {
         return isset($this->data['minAmount']) ? \Lunixi\Sdk\Commerce\Money::integer($this->data['minAmount']) : null;

@@ -341,12 +341,32 @@ final class PaymentClient
      * as `QR_CODE`); a method that is not open for the account gives an empty
      * list. A code that is not upper case throws ConfigurationException before
      * sending; an unknown code is a 400 `payment.method.unknown`.
+     *
+     * `$amount` (the sale amount in minor units) and `$currency`, given
+     * together, add PaymentMethodInfo::pricing() to a method whose fee you pass
+     * on to the buyer: show its `chargeAmount` and send its `quoteToken` with
+     * DirectMethodPaymentRequest::withMethodFeeQuoteToken().
      */
-    public function listPaymentMethods(?string $paymentMethod = null): PaymentMethodList
+    public function listPaymentMethods(?string $paymentMethod = null, ?string $amount = null, ?string $currency = null): PaymentMethodList
     {
-        $options = ['stepUp' => true];
+        if (($amount === null) !== ($currency === null)) {
+            throw new ConfigurationException('listPaymentMethods() takes amount and currency together.');
+        }
+        $query = [];
         if ($paymentMethod !== null) {
-            $options['query'] = ['paymentMethod' => PaymentMethod::normalize($paymentMethod)];
+            $query['paymentMethod'] = PaymentMethod::normalize($paymentMethod);
+        }
+        if ($amount !== null && $currency !== null) {
+            \Lunixi\Sdk\Commerce\Money::positive($amount);
+            $currency = strtoupper($currency);
+            if (!Currency::isSupported($currency)) {
+                throw new ConfigurationException("Unsupported currency '{$currency}'.");
+            }
+            $query += ['amount' => $amount, 'currency' => $currency];
+        }
+        $options = ['stepUp' => true];
+        if ($query !== []) {
+            $options['query'] = $query;
         }
 
         return new PaymentMethodList($this->api->request('GET', self::BASE . '/methods', null, $options));
