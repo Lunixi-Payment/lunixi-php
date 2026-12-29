@@ -430,7 +430,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/topups/card',
             'idempotencyKey' => true,
             'required' => ['creditWalletAccountId', 'amount', 'currency', 'buyer', 'billingAddress'],
-            'optional' => ['fundingMerchantId', 'savedCardUserKey', 'savedCardToken', 'savedConsumerToken', 'savedPublicCardStorageToken', 'returnUrl', 'shippingAddress', 'paymentMethods'],
+            'optional' => ['fundingMerchantId', 'savedCardUserKey', 'savedCardToken', 'savedConsumerToken', 'savedPublicCardStorageToken', 'returnUrl', 'shippingAddress', 'paymentMethods', 'fundingCardId', 'endUserId', 'force3D'],
         ],
         'getTopup' => [
             'method' => 'GET',
@@ -1104,6 +1104,18 @@ final class WalletRoutes
         ],
         // Top-up by open banking / request-to-pay / shopping loan (`method`); the loan steps
         // follow the operation the method top-up returned.
+        'getProgramTopupMethods' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/programs/:programId/topup-methods',
+            'idempotencyKey' => false,
+        ],
+        'listMethodTopupBanks' => [
+            'method' => 'GET',
+            'path' => '/api/v1/wallet/topups/method/banks',
+            'idempotencyKey' => false,
+            'query' => ['programId', 'method'],
+            'requiredQuery' => ['programId', 'method'],
+        ],
         'startMethodTopup' => [
             'method' => 'POST',
             'path' => '/api/v1/wallet/topups/method',
@@ -1117,6 +1129,11 @@ final class WalletRoutes
             'idempotencyKey' => false,
             'required' => ['identityNumber', 'birthDate', 'phone'],
         ],
+        'resendLoanTopupVerification' => [
+            'method' => 'POST',
+            'path' => '/api/v1/wallet/topups/:operationId/loan/verification/resend',
+            'idempotencyKey' => false,
+        ],
         'getLoanTopupOffers' => [
             'method' => 'POST',
             'path' => '/api/v1/wallet/topups/:operationId/loan/offers',
@@ -1128,6 +1145,7 @@ final class WalletRoutes
             'path' => '/api/v1/wallet/topups/:operationId/loan/start',
             'idempotencyKey' => true,
             'required' => ['offerId'],
+            'optional' => ['consent'],
         ],
     ];
 

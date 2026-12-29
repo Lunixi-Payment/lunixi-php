@@ -28,6 +28,7 @@ use Lunixi\Sdk\Wallet\WalletFundingCardSetupStatus;
 use Lunixi\Sdk\Wallet\WalletPartnerCouponStatus;
 use Lunixi\Sdk\Wallet\WalletPriceQuoteErrorCode;
 use Lunixi\Sdk\Wallet\WalletTopupFormMethod;
+use Lunixi\Sdk\Wallet\WalletLoanTopupErrorCode;
 use Lunixi\Sdk\Wallet\WalletBasketItem;
 use Lunixi\Sdk\Wallet\WalletBasketUnit;
 use Lunixi\Sdk\Wallet\WalletBulkPayouts;
@@ -287,7 +288,10 @@ final class WalletClientTest extends TestCase
             'WalletTopups::refund' => static fn () => $w->topups->refund(self::OPERATION, ['reason' => 'customer request', 'requesterPrincipal' => 'ops-1', 'approverPrincipal' => 'ops-2']),
             'WalletTopups::agent' => static fn () => $w->topups->agent(['agentId' => 'agent-1', 'creditWalletAccountId' => self::ACCOUNT, 'amount' => '10000', 'currency' => 'TRY'], 'agent-topup-1'),
             'WalletTopups::startMethod' => static fn () => $w->topups->startMethod(['method' => 'OPEN_BANKING', 'creditWalletAccountId' => self::ACCOUNT, 'amount' => '25000', 'currency' => 'TRY'], 'startMethodTopup-1'),
+            'WalletTopups::getMethods' => static fn () => $w->topups->getMethods(self::PROGRAM),
+            'WalletTopups::listMethodBanks' => static fn () => $w->topups->listMethodBanks(['programId' => self::PROGRAM, 'method' => 'OPEN_BANKING']),
             'WalletTopups::startLoanVerification' => static fn () => $w->topups->startLoanVerification(self::OPERATION, ['identityNumber' => '00000000000', 'birthDate' => '1990-01-01', 'phone' => '+905301234567']),
+            'WalletTopups::resendLoanVerification' => static fn () => $w->topups->resendLoanVerification(self::OPERATION),
             'WalletTopups::getLoanOffers' => static fn () => $w->topups->getLoanOffers(self::OPERATION, ['verificationId' => 'ver-1', 'code' => '123456']),
             'WalletTopups::startLoan' => static fn () => $w->topups->startLoan(self::OPERATION, ['offerId' => 'offer-1'], 'startLoanTopupOffer-1'),
 
@@ -511,7 +515,7 @@ final class WalletClientTest extends TestCase
         }
     }
 
-    /** Lock: the routes the methods actually hit are exactly the route table — all 159 of them. */
+    /** Lock: the routes the methods actually hit are exactly the route table — all 162 of them. */
     public function testTheMethodsHitEveryRouteOfTheTable(): void
     {
         $hit = array_values(array_unique(array_column($this->runAll(), 'route')));
@@ -519,7 +523,7 @@ final class WalletClientTest extends TestCase
         sort($hit);
         sort($table);
 
-        $this->assertCount(159, $table);
+        $this->assertCount(162, $table);
         $this->assertSame($table, $hit);
     }
 
@@ -1238,5 +1242,44 @@ final class WalletClientTest extends TestCase
         $this->assertSame('PENDING', WalletFundingCardSetupStatus::PENDING);
         $this->assertSame('CARD_STORAGE_DISABLED', WalletFundingCardFailureReason::CARD_STORAGE_DISABLED);
         $this->assertSame('SHOPPING_LOAN', WalletTopupFormMethod::SHOPPING_LOAN);
+    }
+
+    public function testTopupMethodsBanksLoanResendAndConsent(): void
+    {
+        [$wallet, $http] = $this->make();
+        for ($i = 0; $i < 5; $i++) {
+            $http->pushJson(200, self::envelope(['ok' => true]));
+        }
+        $consent = ['textId' => 'loan-consent-tr', 'version' => '2026-12-01', 'acceptedAt' => '2026-12-27T10:15:00Z'];
+
+        $wallet->topups->getMethods(self::PROGRAM);
+        $wallet->topups->listMethodBanks(['programId' => self::PROGRAM, 'method' => 'OPEN_BANKING']);
+        $wallet->topups->resendLoanVerification(self::OPERATION);
+        $wallet->topups->startLoan(self::OPERATION, ['offerId' => 'offer-1', 'consent' => $consent], 'loan-start-1');
+        $wallet->topups->startCard(['creditWalletAccountId' => self::ACCOUNT, 'amount' => '25000', 'currency' => 'TRY', 'buyer' => OrderDetailsFixture::BUYER, 'billingAddress' => OrderDetailsFixture::ADDRESS, 'fundingCardId' => self::REWARD, 'endUserId' => self::END_USER], 'tc-fc-1');
+
+        $this->assertSame('GET', $http->calls[0]['method']);
+        $this->assertStringEndsWith('/api/v1/wallet/programs/' . self::PROGRAM . '/topup-methods', (string) $http->calls[0]['url']);
+        $this->assertSame('GET', $http->calls[1]['method']);
+        $this->assertStringContainsString('/api/v1/wallet/topups/method/banks?', (string) $http->calls[1]['url']);
+        $this->assertStringContainsString('method=OPEN_BANKING', (string) $http->calls[1]['url']);
+        $this->assertSame('POST', $http->calls[2]['method']);
+        $this->assertStringEndsWith('/topups/' . self::OPERATION . '/loan/verification/resend', (string) $http->calls[2]['url']);
+        $this->assertArrayNotHasKey('Idempotency-Key', $http->calls[2]['headers']);
+        $this->assertSame(['offerId' => 'offer-1', 'consent' => $consent], self::bodyOf($http->calls[3]));
+        $this->assertSame(self::REWARD, self::bodyOf($http->calls[4])['fundingCardId']);
+        $this->assertSame(self::END_USER, self::bodyOf($http->calls[4])['endUserId']);
+
+        $this->expectException(ConfigurationException::class);
+        $wallet->topups->listMethodBanks(['programId' => self::PROGRAM]);
+    }
+
+    public function testLoanTopupErrorCodesFollowTheGateway(): void
+    {
+        $this->assertSame('WALLET_LOAN_CODE_INVALID', WalletLoanTopupErrorCode::CODE_INVALID);
+        $this->assertSame('WALLET_LOAN_APPLICANT_INVALID', WalletLoanTopupErrorCode::APPLICANT_INVALID);
+        $this->assertSame('WALLET_LOAN_NOT_ELIGIBLE', WalletLoanTopupErrorCode::NOT_ELIGIBLE);
+        $this->assertSame('WALLET_OTP_RESEND_LIMIT', WalletLoanTopupErrorCode::OTP_RESEND_LIMIT);
+        $this->assertSame('WALLET_PAYMENT_UNAVAILABLE', WalletLoanTopupErrorCode::PAYMENT_UNAVAILABLE);
     }
 }
